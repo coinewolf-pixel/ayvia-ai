@@ -43,24 +43,30 @@
 
   /* animated globe */
   .hero{text-align:center;position:relative;padding:6px 0 0}
-  .gwrap{position:relative;width:340px;height:300px;margin:0 auto;perspective:900px}
-  .glow{position:absolute;inset:0;background:radial-gradient(circle at 50% 42%,rgba(227,192,74,.35),transparent 60%)}
-  .globe{position:absolute;left:50%;top:44%;transform:translate(-50%,-50%);width:168px;height:168px;border-radius:50%;
-    background:radial-gradient(circle at 42% 34%,#7a5713 0%,#3a2a0c 42%,#0b0c11 76%);
-    box-shadow:0 0 70px rgba(227,192,74,.5),inset -16px -16px 50px rgba(0,0,0,.75),inset 14px 14px 44px rgba(227,192,74,.28);overflow:hidden}
-  .globe::before{content:"";position:absolute;top:-10%;left:-10%;width:120%;height:120%;
-    background:repeating-linear-gradient(0deg,transparent 0 11px,rgba(227,192,74,.10) 11px 12px),
-               repeating-linear-gradient(90deg,transparent 0 13px,rgba(227,192,74,.08) 13px 14px);
-    animation:map 18s linear infinite;opacity:.7}
-  @keyframes map{to{transform:translateX(-14px)}}
-  .orbit{position:absolute;left:50%;top:44%;border-radius:50%;border:1px solid rgba(227,192,74,.22);transform-style:preserve-3d}
-  .o1{width:250px;height:250px;margin:-125px 0 0 -125px;transform:rotateX(74deg);animation:spin 9s linear infinite}
-  .o2{width:310px;height:310px;margin:-155px 0 0 -155px;transform:rotateX(78deg) rotateY(18deg);border-color:rgba(227,192,74,.14);animation:spin 14s linear infinite reverse}
-  .o3{width:200px;height:200px;margin:-100px 0 0 -100px;transform:rotateX(66deg) rotateY(-10deg);border-color:rgba(227,192,74,.3);animation:spin 6s linear infinite}
-  @keyframes spin{to{transform:rotateX(74deg) rotateZ(360deg)}}
-  .o2{animation-name:spin2}@keyframes spin2{to{transform:rotateX(78deg) rotateY(18deg) rotateZ(-360deg)}}
-  .o3{animation-name:spin3}@keyframes spin3{to{transform:rotateX(66deg) rotateY(-10deg) rotateZ(360deg)}}
-  .orbit .p{position:absolute;top:-5px;left:50%;width:9px;height:9px;margin-left:-4px;border-radius:50%;background:var(--gold);box-shadow:0 0 14px 2px var(--gold)}
+  .gwrap{position:relative;width:min(380px,92vw);height:320px;margin:0 auto;perspective:1000px}
+  .glow{position:absolute;inset:0;background:radial-gradient(circle at 50% 42%,rgba(233,196,90,.45),rgba(233,196,90,.1) 38%,transparent 62%)}
+  .globe{position:absolute;left:50%;top:44%;transform:translate(-50%,-50%);width:186px;height:186px;border-radius:50%;
+    background:radial-gradient(circle at 40% 32%,rgba(255,236,176,.95) 0%,rgba(224,172,66,.6) 22%,#6a4c15 48%,#231806 72%,#0a0b10 92%);
+    box-shadow:0 0 120px rgba(233,196,90,.55),0 0 50px rgba(233,196,90,.5),inset -18px -18px 55px rgba(0,0,0,.8),inset 16px 16px 48px rgba(255,224,140,.32);overflow:hidden}
+  .globe::before{content:"";position:absolute;inset:-5%;border-radius:50%;
+    background:repeating-radial-gradient(circle at 50% 50%,transparent 0 16px,rgba(0,0,0,.16) 16px 17px),
+      repeating-linear-gradient(78deg,transparent 0 22px,rgba(255,224,140,.05) 22px 23px);
+    opacity:.4;animation:gmap 26s linear infinite}
+  @keyframes gmap{to{transform:rotate(360deg)}}
+  .globe::after{content:"";position:absolute;inset:0;border-radius:50%;box-shadow:inset 0 0 22px 4px rgba(255,230,150,.22)}
+  .trail{position:absolute;left:50%;top:44%;border-radius:50%;transform-style:preserve-3d}
+  .trail::before{content:"";position:absolute;inset:0;border-radius:50%;
+    background:conic-gradient(from 0deg,transparent 0 48%,rgba(233,196,90,.9) 74%,#fff3cf 80%,rgba(233,196,90,.6) 83%,transparent 88%);
+    -webkit-mask:radial-gradient(farthest-side,transparent calc(100% - 2.5px),#000 calc(100% - 2.5px));
+    mask:radial-gradient(farthest-side,transparent calc(100% - 2.5px),#000 calc(100% - 2.5px));
+    filter:drop-shadow(0 0 6px rgba(233,196,90,.85))}
+  .t1{width:300px;height:300px;margin:-150px 0 0 -150px;transform:rotateX(76deg)}
+  .t1::before{animation:tspin 7s linear infinite}
+  .t2{width:366px;height:366px;margin:-183px 0 0 -183px;transform:rotateX(81deg) rotateZ(22deg)}
+  .t2::before{animation:tspin 13s linear infinite reverse;opacity:.75}
+  .t3{width:234px;height:234px;margin:-117px 0 0 -117px;transform:rotateX(68deg) rotateZ(-16deg)}
+  .t3::before{animation:tspin 5s linear infinite}
+  @keyframes tspin{to{transform:rotate(360deg)}}
   .htext{position:relative;margin-top:-26px}
   .htext .w{color:var(--muted);letter-spacing:4px;font-size:13px}
   .htext h1{font-size:46px;letter-spacing:4px;font-weight:700;margin:2px 0}
@@ -125,7 +131,28 @@
   .bars{display:flex;align-items:flex-end;gap:3px;height:44px;margin-top:14px}
   .bars i{flex:1;background:linear-gradient(180deg,var(--g1),rgba(214,162,58,.25));border-radius:2px;display:block}
 
-  @media(max-width:1200px){.layout{grid-template-columns:1fr}.side,.right{display:none}}
+  .mnav{display:none}
+  @media(max-width:1200px){
+    .layout{grid-template-columns:1fr}.side,.right{display:none}
+    .mnav{display:flex;position:fixed;bottom:0;left:0;right:0;background:rgba(11,13,17,.96);backdrop-filter:blur(10px);border-top:1px solid var(--line2);justify-content:space-around;padding:9px 0 11px;z-index:60}
+    .mnav a{display:flex;flex-direction:column;align-items:center;gap:3px;color:var(--muted);font-size:10px}
+    .mnav a svg{width:21px;height:21px}.mnav a.on{color:var(--gold)}
+    .scroll{padding-bottom:78px}
+  }
+  @media(max-width:640px){
+    .top{padding:12px 16px;gap:10px}
+    .search{display:none}
+    .credits{padding:8px 11px;font-size:12px}
+    .user small{display:none}
+    .scroll{padding:16px 14px 80px}
+    .gwrap{transform:scale(.84);height:280px;margin-top:-4px}
+    .htext{margin-top:-46px}.htext h1{font-size:34px}
+    .feat{grid-template-columns:1fr 1fr;gap:10px}
+    .fc{padding:14px}
+    .ib{width:36px;height:36px}
+    .chip{padding:9px 13px;font-size:13px}
+    .act .ai .t{width:78px;font-size:12px}
+  }
 </style>
 </head>
 <body>
@@ -164,10 +191,10 @@
         <div class="hero">
           <div class="gwrap">
             <div class="glow"></div>
-            <div class="orbit o2"><span class="p"></span></div>
-            <div class="orbit o1"><span class="p"></span></div>
+            <div class="trail t2"></div>
+            <div class="trail t1"></div>
             <div class="globe"></div>
-            <div class="orbit o3"><span class="p"></span></div>
+            <div class="trail t3"></div>
           </div>
           <div class="htext">
             <div class="w">WELCOME TO</div>
@@ -235,6 +262,13 @@
   </aside>
 
 </div>
+
+<nav class="mnav">
+  <a href="index.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l9-8 9 8M5 10v10h14V10"/></svg>Главная</a>
+  <a href="app.html" class="on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>Чат</a>
+  <a href="connect.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>ПК</a>
+  <a href="wallet.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="13" rx="2"/><path d="M16 12h.01M2 10h20"/></svg>Кошелёк</a>
+</nav>
 
 <script>
 const $=id=>document.getElementById(id);
