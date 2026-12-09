@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ayvia AI — Мой кошелёк</title>
+<style>
+  :root{--bg:#090a0f;--bg2:#0c0e15;--panel:#13151e;--panel2:#191c27;--line:rgba(227,192,74,.16);--line2:rgba(255,255,255,.06);--gold:#e6c45a;--text:#f2eef6;--muted:#9aa0b2;--g1:#f6de88;--g2:#d7a73f}
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text);line-height:1.6;min-height:100vh}
+  .serif{font-family:Georgia,"Times New Roman",serif}
+  .gold{background:linear-gradient(100deg,var(--g1),var(--g2));-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}
+  a{color:inherit;text-decoration:none}svg{display:block}
+  body::before{content:"";position:fixed;inset:0;z-index:-1;background:radial-gradient(900px 500px at 78% -5%,rgba(227,192,74,.14),transparent 60%),linear-gradient(180deg,#090a0f,#0b0d13 60%,#090a0f)}
+  header{position:sticky;top:0;z-index:50;backdrop-filter:blur(12px);background:rgba(9,10,15,.72);border-bottom:1px solid var(--line2)}
+  nav{display:flex;align-items:center;justify-content:space-between;height:70px;max-width:1000px;margin:0 auto;padding:0 24px}
+  .logo{font-size:22px;font-weight:700;letter-spacing:3px}.logo small{display:block;font-size:9px;letter-spacing:5px;color:var(--muted);font-weight:600}
+  .navlinks{display:flex;gap:26px;font-size:15px;color:var(--muted)}.navlinks a:hover,.navlinks a.on{color:var(--text)}.navlinks a.on{color:var(--gold)}
+  @media(max-width:760px){.navlinks{display:none}}
+  .wrap{max-width:720px;margin:0 auto;padding:40px 24px}
+  .eyebrow{color:var(--gold);font-size:13px;letter-spacing:3px;font-weight:700;text-transform:uppercase}
+  h1{font-size:34px;margin:12px 0 6px}.sub{color:var(--muted);margin-bottom:26px}
+  .panel{background:linear-gradient(180deg,var(--panel),var(--bg2));border:1px solid var(--line);border-radius:18px;padding:26px;margin-bottom:20px}
+  .field{display:flex;gap:10px;flex-wrap:wrap}
+  input{flex:1;min-width:200px;background:#0c0e15;border:1px solid var(--line2);border-radius:11px;padding:13px 15px;color:var(--text);font:inherit;outline:none}
+  input:focus{border-color:var(--gold)}
+  .btn{background:linear-gradient(100deg,var(--g1),var(--g2));color:#1a1407;border:0;border-radius:11px;padding:13px 22px;font-weight:600;font-size:15px;cursor:pointer}
+  .bal{text-align:center;padding:26px 0}
+  .bal .n{font-size:54px;font-weight:700;letter-spacing:1px}
+  .bal .l{color:var(--muted);font-size:14px}
+  .bal .u{color:var(--gold);font-size:18px;font-weight:600}
+  h3{font-size:16px;margin-bottom:12px;color:var(--muted)}
+  table{width:100%;border-collapse:collapse;font-size:14px}
+  th,td{text-align:left;padding:10px 8px;border-bottom:1px solid var(--line2)}
+  th{color:var(--muted);font-weight:600;font-size:12px;text-transform:uppercase;letter-spacing:1px}
+  .muted{color:var(--muted);font-size:13px}
+  .tag{display:inline-block;font-size:12px;padding:3px 9px;border-radius:20px;background:rgba(227,192,74,.12);color:var(--gold)}
+</style>
+</head>
+<body>
+<header><nav>
+  <a class="logo serif" href="index.html">AYVIA<small>ARTIFICIAL INTELLIGENCE</small></a>
+  <div class="navlinks"><a href="index.html">Главная</a><a href="app.html">Чат</a><a href="connect.html">Подключить ПК</a><a href="wallet.html" class="on">Кошелёк</a></div>
+</nav></header>
+
+<div class="wrap">
+  <div class="eyebrow">Блокчейн · Участник</div>
+  <h1 class="serif">Мой <span class="gold">кошелёк</span></h1>
+  <p class="sub">Проверь свой баланс кредитов и историю работы в сети Ayvia Chain.</p>
+
+  <div class="panel">
+    <div class="field">
+      <input id="wid" placeholder="Твой ID участника (worker-id)">
+      <button class="btn" onclick="load()">Показать</button>
+    </div>
+    <div class="bal" id="bal" style="display:none">
+      <div class="l">Баланс за выполненную работу</div>
+      <div class="n" id="credits">0</div>
+      <div class="u">кредитов</div>
+    </div>
+    <p class="muted" id="hint" style="margin-top:8px">Введи свой ID и нажми «Показать».</p>
+  </div>
+
+  <div class="panel" id="workPanel" style="display:none">
+    <h3>Последняя работа</h3>
+    <table><thead><tr><th>Тип</th><th>Объём</th><th>Кредиты</th><th>Когда</th></tr></thead>
+    <tbody id="work"></tbody></table>
+  </div>
+</div>
+
+<script>
+const $=id=>document.getElementById(id);
+const types={inference:"обслуживание ИИ",training:"обучение",validation:"проверка",rlhf:"оценка ответов",spend:"списание"};
+function fmtTs(t){try{return new Date(t*1000).toLocaleString('ru-RU')}catch(e){return ''}}
+async function load(){
+  const id=$("wid").value.trim(); if(!id){return}
+  localStorage.setItem("ayvia_wid",id);
+  $("hint").textContent="Загружаю...";
+  try{
+    const b=await (await fetch("/balance/"+encodeURIComponent(id))).json();
+    $("credits").textContent=(b.credits??0);
+    $("bal").style.display="block"; $("hint").textContent="";
+  }catch(e){$("hint").textContent="Не удалось получить баланс. Сервер запущен?";return}
+  try{
+    const l=await (await fetch("/ledger")).json();
+    const rows=[];
+    (l.blocks||[]).forEach(bl=>(bl.records||[]).forEach(r=>{if(r.worker_id===id)rows.push(r)}));
+    rows.reverse();
+    const tb=$("work"); tb.innerHTML="";
+    rows.slice(0,15).forEach(r=>{
+      const tr=document.createElement("tr");
+      tr.innerHTML='<td><span class="tag">'+(types[r.work_type]||r.work_type)+'</span></td><td>'+(r.units??'')+'</td><td>'+(r.credits??'')+'</td><td class="muted">'+fmtTs(r.ts)+'</td>';
+      tb.appendChild(tr);
+    });
+    $("workPanel").style.display = rows.length? "block":"none";
+  }catch(e){}
+}
+const saved=localStorage.getItem("ayvia_wid"); if(saved){$("wid").value=saved; load();}
+</script>
+</body>
+</html>

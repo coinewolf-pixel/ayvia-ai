@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ayvia AI — Админ</title>
+<style>
+  :root{--bg:#090a0f;--bg2:#0c0e15;--panel:#13151e;--panel2:#191c27;--line:rgba(227,192,74,.16);--line2:rgba(255,255,255,.06);--gold:#e6c45a;--text:#f2eef6;--muted:#9aa0b2;--g1:#f6de88;--g2:#d7a73f}
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text);line-height:1.6;min-height:100vh}
+  .serif{font-family:Georgia,"Times New Roman",serif}
+  .gold{background:linear-gradient(100deg,var(--g1),var(--g2));-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}
+  a{color:inherit;text-decoration:none}
+  body::before{content:"";position:fixed;inset:0;z-index:-1;background:radial-gradient(900px 500px at 78% -5%,rgba(227,192,74,.12),transparent 60%),linear-gradient(180deg,#090a0f,#0b0d13 60%,#090a0f)}
+  header{position:sticky;top:0;z-index:50;backdrop-filter:blur(12px);background:rgba(9,10,15,.72);border-bottom:1px solid var(--line2)}
+  nav{display:flex;align-items:center;justify-content:space-between;height:66px;max-width:1040px;margin:0 auto;padding:0 24px}
+  .logo{font-size:21px;font-weight:700;letter-spacing:3px}.logo small{display:block;font-size:9px;letter-spacing:5px;color:var(--muted);font-weight:600}
+  .navlinks{display:flex;gap:24px;font-size:14px;color:var(--muted)}.navlinks a:hover{color:var(--text)}.navlinks a.on{color:var(--gold)}
+  @media(max-width:760px){.navlinks{display:none}}
+  .wrap{max-width:1040px;margin:0 auto;padding:30px 24px}
+  .eyebrow{color:var(--gold);font-size:13px;letter-spacing:3px;font-weight:700;text-transform:uppercase}
+  h1{font-size:30px;margin:10px 0 18px}
+  .panel{background:linear-gradient(180deg,var(--panel),var(--bg2));border:1px solid var(--line);border-radius:16px;padding:22px;margin-bottom:18px}
+  .panel h2{font-size:17px;margin-bottom:14px;display:flex;align-items:center;gap:8px}
+  label{display:block;font-size:12px;color:var(--muted);margin:10px 0 5px}
+  input{width:100%;background:#0c0e15;border:1px solid var(--line2);border-radius:10px;padding:11px 13px;color:var(--text);font:inherit;outline:none}
+  input:focus{border-color:var(--gold)}
+  .btn{background:linear-gradient(100deg,var(--g1),var(--g2));color:#1a1407;border:0;border-radius:10px;padding:11px 20px;font-weight:600;font-size:14px;cursor:pointer}
+  .btn.sm{padding:7px 12px;font-size:13px}
+  .ghost{background:transparent;border:1px solid var(--line2);color:var(--text);border-radius:10px;padding:7px 12px;font-size:13px;cursor:pointer}
+  .ghost:hover{border-color:var(--gold)}
+  .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
+  .stat{background:var(--panel2);border:1px solid var(--line2);border-radius:12px;padding:16px;text-align:center}
+  .stat .n{font-size:28px;font-weight:700}.stat .l{font-size:12px;color:var(--muted)}
+  @media(max-width:600px){.stats{grid-template-columns:repeat(2,1fr)}}
+  table{width:100%;border-collapse:collapse;font-size:14px;margin-top:10px}
+  th,td{text-align:left;padding:9px 8px;border-bottom:1px solid var(--line2)}
+  th{color:var(--muted);font-weight:600;font-size:12px;text-transform:uppercase}
+  .presets{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
+  .row2{display:grid;grid-template-columns:1fr 1fr;gap:12px}@media(max-width:600px){.row2{grid-template-columns:1fr}}
+  .out{background:#0c0e15;border:1px solid var(--line2);border-radius:10px;padding:14px;margin-top:12px;font-size:14px;white-space:pre-wrap;color:#cdd3e0;min-height:20px}
+  .muted{color:var(--muted);font-size:13px}
+  .ok{color:#46d08a}.err{color:#ff6b6b}
+  #gate{max-width:420px;margin:60px auto;text-align:center}
+</style>
+</head>
+<body>
+<header><nav>
+  <a class="logo serif" href="index.html">AYVIA<small>ADMIN</small></a>
+  <div class="navlinks"><a href="index.html">Главная</a><a href="app.html">Чат</a><a href="wallet.html">Кошелёк</a><a href="admin.html" class="on">Админ</a></div>
+</nav></header>
+
+<div class="wrap">
+  <!-- gate -->
+  <div id="gate" class="panel">
+    <div class="eyebrow">Доступ</div>
+    <h1 class="serif">Админ-панель</h1>
+    <label>Админ-ключ (AYVIA_ADMIN_KEY из .env)</label>
+    <input id="key" type="password" placeholder="секретный ключ">
+    <div style="margin-top:14px"><button class="btn" onclick="enter()">Войти</button></div>
+    <p class="muted" id="gateMsg" style="margin-top:10px"></p>
+  </div>
+
+  <!-- panel (hidden until key ok) -->
+  <div id="panel" style="display:none">
+    <div class="eyebrow">Управление</div>
+    <h1 class="serif">Админ <span class="gold">Ayvia AI</span></h1>
+
+    <!-- network -->
+    <div class="panel">
+      <h2>📊 Сеть Ayvia Chain <button class="ghost sm" onclick="loadStats()" style="margin-left:auto">Обновить</button></h2>
+      <div class="stats">
+        <div class="stat"><div class="n" id="s_blocks">—</div><div class="l">Блоков</div></div>
+        <div class="stat"><div class="n" id="s_part">—</div><div class="l">Участников</div></div>
+        <div class="stat"><div class="n" id="s_cred">—</div><div class="l">Всего кредитов</div></div>
+        <div class="stat"><div class="n" id="s_valid">—</div><div class="l">Целостность</div></div>
+      </div>
+      <table><thead><tr><th>#</th><th>Участник</th><th>Кредиты</th></tr></thead><tbody id="leader"></tbody></table>
+    </div>
+
+    <!-- model / API -->
+    <div class="panel">
+      <h2>🧠 Мозг: модель и API</h2>
+      <p class="muted">Подключи любой OpenAI-совместимый API — свой Qwen или внешнюю модель. Меняется на лету.</p>
+      <p class="muted" style="margin-top:8px">Текущая модель: <b id="curModel" class="gold">—</b> · <span id="curUrl"></span></p>
+      <div class="presets">
+        <button class="ghost" onclick="preset('http://localhost:11434/v1','ollama','qwen2.5:7b')">Qwen / Ollama</button>
+        <button class="ghost" onclick="preset('https://openrouter.ai/api/v1','','qwen/qwen-2.5-7b-instruct')">OpenRouter</button>
+        <button class="ghost" onclick="preset('https://api.deepseek.com/v1','','deepseek-chat')">DeepSeek</button>
+        <button class="ghost" onclick="preset('https://api.openai.com/v1','','gpt-4o-mini')">OpenAI</button>
+      </div>
+      <div class="row2">
+        <div><label>Base URL</label><input id="m_url" placeholder="https://..."></div>
+        <div><label>Модель</label><input id="m_model" placeholder="имя модели"></div>
+      </div>
+      <label>API-ключ (оставь пустым, чтобы не менять)</label>
+      <input id="m_key" type="password" placeholder="sk-...">
+      <div style="margin-top:14px"><button class="btn" onclick="saveModel()">Сохранить и подключить</button></div>
+      <div class="out" id="modelOut"></div>
+    </div>
+
+    <!-- web reading -->
+    <div class="panel">
+      <h2>🌐 Чтение страниц</h2>
+      <p class="muted">Ayvia AI открывает любую веб-страницу и отвечает по её содержимому.</p>
+      <div class="row2" style="margin-top:10px">
+        <div><label>Ссылка</label><input id="r_url" placeholder="https://ru.wikipedia.org/..."></div>
+        <div><label>Вопрос</label><input id="r_q" placeholder="О чём эта страница?"></div>
+      </div>
+      <div style="margin-top:14px"><button class="btn" onclick="readPage()">Открыть и спросить</button></div>
+      <div class="out" id="readOut"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+const $=id=>document.getElementById(id);
+let KEY=localStorage.getItem("ayvia_admin")||"";
+
+async function enter(){
+  KEY=$("key").value.trim();
+  const r=await fetch("/admin/model?key="+encodeURIComponent(KEY));
+  if(r.ok){ localStorage.setItem("ayvia_admin",KEY); showPanel(await r.json()); }
+  else{ $("gateMsg").innerHTML='<span class="err">Неверный ключ.</span>'; }
+}
+function showPanel(cfg){
+  $("gate").style.display="none"; $("panel").style.display="block";
+  if(cfg){ $("curModel").textContent=cfg.model; $("curUrl").textContent=cfg.base_url; $("m_url").value=cfg.base_url; $("m_model").value=cfg.model; }
+  loadStats();
+}
+async function loadStats(){
+  try{
+    const s=await (await fetch("/stats")).json();
+    $("s_blocks").textContent=s.blocks; $("s_part").textContent=s.participants;
+    $("s_cred").textContent=s.total_credits; $("s_valid").textContent=s.valid?"✓ ок":"✗";
+    const tb=$("leader"); tb.innerHTML="";
+    (s.leaderboard||[]).forEach((x,i)=>{const tr=document.createElement("tr");
+      tr.innerHTML="<td>"+(i+1)+"</td><td>"+x.worker+"</td><td>"+x.credits+"</td>"; tb.appendChild(tr);});
+    if(!(s.leaderboard||[]).length) tb.innerHTML='<tr><td colspan=3 class="muted">Пока нет начислений.</td></tr>';
+  }catch(e){}
+}
+function preset(u,k,m){ $("m_url").value=u; $("m_key").value=k; $("m_model").value=m; }
+async function saveModel(){
+  $("modelOut").textContent="Сохраняю...";
+  const body={key:KEY,base_url:$("m_url").value.trim(),model:$("m_model").value.trim()};
+  const k=$("m_key").value.trim(); if(k)body.api_key=k;
+  try{
+    const r=await fetch("/admin/model",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+    const d=await r.json();
+    if(r.ok){ $("modelOut").innerHTML='<span class="ok">Подключено:</span> '+d.config.model+' · '+d.config.base_url;
+      $("curModel").textContent=d.config.model; $("curUrl").textContent=d.config.base_url; }
+    else $("modelOut").innerHTML='<span class="err">'+(d.detail||"Ошибка")+'</span>';
+  }catch(e){$("modelOut").innerHTML='<span class="err">Нет связи с сервером.</span>';}
+}
+async function readPage(){
+  const url=$("r_url").value.trim(); if(!url)return;
+  $("readOut").textContent="Открываю страницу...";
+  try{
+    const r=await fetch("/read",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({url,question:$("r_q").value.trim()||"О чём эта страница?"})});
+    const d=await r.json();
+    $("readOut").textContent = r.ok ? d.answer : ("Ошибка: "+(d.detail||""));
+  }catch(e){$("readOut").textContent="Не удалось открыть страницу.";}
+}
+if(KEY){ fetch("/admin/model?key="+encodeURIComponent(KEY)).then(r=>r.ok?r.json().then(showPanel):null); }
+</script>
+</body>
+</html>

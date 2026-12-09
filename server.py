@@ -1,11 +1,14 @@
 """
 Ayvia AI — сервер-координатор (FastAPI).
 
-  POST /chat          — пользователь общается с Ayvia AI (услуга/подписка).
-  POST /ask_law       — вопрос по Конституции РА (ответ по факту из текста).
-  GET  /balance/{id}  — баланс кредитов участника (проксируется в ayvia-chain).
+  POST /chat            — общение с Ayvia AI (услуга/подписка).
+  POST /ask_law         — вопрос по Конституции РА (ответ по факту из текста).
+  POST /read            — Ayvia AI открывает веб-страницу и отвечает по её содержимому.
+  GET  /balance/{id}    — баланс кредитов участника (из ayvia-chain).
+  GET  /ledger          — весь журнал блокчейна (блоки + балансы).
+  GET  /stats           — сводка сети (блоки, участники, кредиты, лидеры).
+  GET/POST /admin/model — админ: посмотреть/сменить мозг (API/модель). Нужен ключ.
 
-Учёт работы ведёт отдельный сервис ayvia-chain по адресу AYVIA_CHAIN_URL.
 Запуск:  uvicorn server:app --host 0.0.0.0 --port 8187
 """
 from __future__ import annotations
@@ -15,28 +18,47 @@ import httpx
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
-from ai_backend import chat
+from ai_backend import chat, get_config, set_config
 from laws import ask_constitution
+from reader import answer_from_url
 
 CHAIN_URL = os.getenv("AYVIA_CHAIN_URL", "http://localhost:8167")
+ADMIN_KEY = os.getenv("AYVIA_ADMIN_KEY", "")
 
 app = FastAPI(title="Ayvia AI Coordinator")
 
 
+def _admin(key: str):
+    if not ADMIN_KEY or key != ADMIN_KEY:
+        raise HTTPException(401, "неверный или не заданный админ-ключ")
+
+
 @app.get("/")
 def root():
-    """Проверка, что сервер жив. Открой этот адрес в браузере."""
     return {"service": "Ayvia AI", "status": "ok",
-            "endpoints": ["/chat", "/ask_law", "/balance/{id}", "/docs"]}
+            "endpoints": ["/chat", "/ask_law", "/read", "/balance/{id}",
+                          "/ledger", "/stats", "/admin/model", "/docs"]}
 
 
 class ChatIn(BaseModel):
     messages: list[dict]
-    served_by: str | None = None  # id участника, чья видеокарта обслужила запрос
+    served_by: str | None = None
 
 
 class LawIn(BaseModel):
     question: str
+
+
+class ReadIn(BaseModel):
+    url: str
+    question: str = "Кратко перескажи, о чём эта страница."
+
+
+class ModelIn(BaseModel):
+    key: str
+    base_url: str | None = None
+    api_key: str | None = None
+    model: str | None = None
 
 
 @app.post("/chat")
@@ -45,30 +67,70 @@ def chat_endpoint(body: ChatIn):
         answer = chat(body.messages)
     except Exception as e:
         raise HTTPException(502, f"ошибка модели: {e}")
-    # Если запрос обслужила видеокарта участника — честно начисляем ему за труд.
     if body.served_by:
         try:
             httpx.post(f"{CHAIN_URL}/work", timeout=10, json={
                 "worker_id": body.served_by, "work_type": "inference",
                 "units": 1.0, "detail": "обслужил /chat"})
         except Exception:
-            pass  # сбой учёта не должен ломать ответ пользователю
+            pass
     return {"answer": answer}
 
 
 @app.post("/ask_law")
 def ask_law_endpoint(body: LawIn):
-    """Ответ на вопрос по конституции/законам — по факту из текста источника."""
     try:
         return {"answer": ask_constitution(body.question)}
     except Exception as e:
         raise HTTPException(502, f"не удалось прочитать источник конституции: {e}")
 
 
+@app.post("/read")
+def read_endpoint(body: ReadIn):
+    """Ayvia AI открывает веб-страницу и отвечает по её содержимому (RAG)."""
+    try:
+        return {"answer": answer_from_url(body.url, body.question)}
+    except Exception as e:
+        raise HTTPException(502, f"не удалось открыть страницу: {e}")
+
+
 @app.get("/balance/{worker_id}")
 def balance_endpoint(worker_id: str):
     try:
-        r = httpx.get(f"{CHAIN_URL}/balance/{worker_id}", timeout=10)
-        return r.json()
+        return httpx.get(f"{CHAIN_URL}/balance/{worker_id}", timeout=10).json()
     except Exception as e:
         raise HTTPException(502, f"блокчейн недоступен: {e}")
+
+
+@app.get("/ledger")
+def ledger_endpoint():
+    try:
+        return httpx.get(f"{CHAIN_URL}/chain", timeout=10).json()
+    except Exception as e:
+        raise HTTPException(502, f"блокчейн недоступен: {e}")
+
+
+@app.get("/stats")
+def stats_endpoint():
+    try:
+        data = httpx.get(f"{CHAIN_URL}/chain", timeout=10).json()
+    except Exception as e:
+        raise HTTPException(502, f"блокчейн недоступен: {e}")
+    bal = {k: v for k, v in (data.get("balances") or {}).items() if k and k != "GENESIS"}
+    leaders = sorted(bal.items(), key=lambda x: x[1], reverse=True)[:20]
+    return {"blocks": data.get("length", 0), "valid": data.get("valid"),
+            "participants": len(bal), "total_credits": round(sum(bal.values()), 4),
+            "leaderboard": [{"worker": w, "credits": round(c, 4)} for w, c in leaders]}
+
+
+@app.get("/admin/model")
+def admin_get_model(key: str = ""):
+    _admin(key)
+    return get_config()
+
+
+@app.post("/admin/model")
+def admin_set_model(body: ModelIn):
+    _admin(body.key)
+    set_config(body.base_url or None, body.api_key or None, body.model or None)
+    return {"ok": True, "config": get_config()}
