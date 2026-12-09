@@ -1,0 +1,19 @@
+# Запуск ИИ-сервера и бота 24/7:  docker compose up -d --build
+# Блокчейн (ayvia-chain) запускается из своего репозитория отдельно.
+# Адрес блокчейна задаётся в .env через AYVIA_CHAIN_URL.
+services:
+  server:
+    build: .
+    command: uvicorn server:app --host 0.0.0.0 --port 8187
+    env_file: .env
+    ports:
+      - "8187:8187"
+    restart: always
+
+  bot:
+    build: .
+    command: python bot.py
+    env_file: .env
+    depends_on:
+      - server
+    restart: always

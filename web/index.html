@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ayvia AI — народная нейросеть</title>
+<style>
+  :root{
+    --bg:#0b0e14; --panel:#131824; --line:#232a3a;
+    --text:#e8edf6; --muted:#9aa6bd; --accent:#4f9cff; --accent2:#38d39f;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
+       background:var(--bg);color:var(--text);line-height:1.6}
+  a{color:inherit}
+  .wrap{max-width:960px;margin:0 auto;padding:0 20px}
+  header{display:flex;justify-content:space-between;align-items:center;
+         padding:22px 20px;max-width:960px;margin:0 auto}
+  .logo{font-weight:700;font-size:20px;letter-spacing:.3px}
+  .logo span{color:var(--accent)}
+  nav a{margin-left:22px;color:var(--muted);text-decoration:none;font-size:15px}
+  nav a:hover{color:var(--text)}
+  .hero{text-align:center;padding:72px 20px 40px}
+  .hero h1{font-size:clamp(32px,6vw,52px);margin:0 0 16px;line-height:1.1}
+  .hero h1 span{background:linear-gradient(90deg,var(--accent),var(--accent2));
+    -webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}
+  .hero p{font-size:19px;color:var(--muted);max-width:620px;margin:0 auto 32px}
+  .btns{display:flex;gap:14px;justify-content:center;flex-wrap:wrap}
+  .btn{padding:13px 26px;border-radius:12px;text-decoration:none;font-weight:600;font-size:16px}
+  .btn.primary{background:var(--accent);color:#06101f}
+  .btn.ghost{border:1px solid var(--line);color:var(--text)}
+  .btn:hover{opacity:.9}
+  section{padding:48px 0}
+  h2{font-size:26px;margin:0 0 28px;text-align:center}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:18px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:24px}
+  .card .n{width:34px;height:34px;border-radius:9px;background:rgba(79,156,255,.15);
+    color:var(--accent);display:flex;align-items:center;justify-content:center;font-weight:700;margin-bottom:12px}
+  .card h3{margin:0 0 8px;font-size:18px}
+  .card p{margin:0;color:var(--muted);font-size:15px}
+  .honest{background:var(--panel);border:1px solid var(--line);border-radius:16px;
+    padding:26px 28px;color:var(--muted)}
+  .honest b{color:var(--text)}
+  footer{border-top:1px solid var(--line);padding:28px 20px;text-align:center;color:var(--muted);font-size:14px}
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">Ayvia<span> AI</span></div>
+  <nav>
+    <a href="#how">Как это работает</a>
+    <a href="#join">Подключиться</a>
+    <a href="/chat">Чат с ИИ</a>
+  </nav>
+</header>
+
+<div class="hero">
+  <h1>Народная нейросеть <span>Ayvia AI</span></h1>
+  <p>Умный ИИ-помощник, который принадлежит сообществу. Подключи свой компьютер,
+     выполняй работу и зарабатывай за труд — без взносов и без обещаний «процентов».</p>
+  <div class="btns">
+    <a class="btn primary" href="/download">Скачать клиент для ПК</a>
+    <a class="btn ghost" href="/chat">Попробовать ИИ</a>
+  </div>
+</div>
+
+<section id="how" class="wrap">
+  <h2>Как это работает</h2>
+  <div class="grid">
+    <div class="card"><div class="n">1</div><h3>Подключаешь ПК</h3>
+      <p>Скачиваешь клиент и запускаешь. Вход бесплатный — никакого депозита.</p></div>
+    <div class="card"><div class="n">2</div><h3>Выполняешь работу</h3>
+      <p>Твоя видеокарта обслуживает запросы к ИИ или помогает его обучать.</p></div>
+    <div class="card"><div class="n">3</div><h3>Получаешь оплату</h3>
+      <p>За каждый выполненный объём работы начисляются кредиты — честно и измеримо.</p></div>
+  </div>
+</section>
+
+<section class="wrap">
+  <h2>Честно и прозрачно</h2>
+  <div class="honest">
+    <p>Мы специально построили проект так, чтобы деньги шли <b>к людям за работу</b>, а не
+       собирались с людей под обещание дохода.</p>
+    <p>Здесь <b>нет</b> входных взносов «ради прибыли», <b>нет</b> множителей за размер вложения
+       и <b>нет</b> монеты, которую кто-то «разгоняет». Доступ к ИИ оплачивается обычной
+       подпиской — платой за услугу, — и из этой выручки оплачиваются серверы и работа участников.
+       Журнал начислений открыт: любой может проверить, что всё честно.</p>
+  </div>
+</section>
+
+<section id="join" class="wrap">
+  <h2>Присоединиться</h2>
+  <div class="grid">
+    <div class="card"><h3>Есть видеокарта</h3>
+      <p>Скачай клиент, запусти — и зарабатывай за реальную работу сети.</p></div>
+    <div class="card"><h3>Умеешь кодить</h3>
+      <p>Помогай развивать Ayvia AI на GitHub и получай за принятый вклад.</p></div>
+    <div class="card"><h3>Просто пользователь</h3>
+      <p>Общайся с Ayvia AI в чате или в Telegram-боте.</p></div>
+  </div>
+</section>
+
+<footer>
+  Ayvia AI · Ереван · <a href="https://ayvia.am">ayvia.am</a>
+</footer>
+</body>
+</html>
