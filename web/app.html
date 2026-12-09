@@ -232,12 +232,6 @@
           </div>
         </div>
 
-        <div class="act">
-          <h2><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg> Недавняя активность</h2>
-          <div class="ai"><span class="t">Сегодня 14:32</span> Вопрос про аналитику бизнеса <span class="tag">Чат</span></div>
-          <div class="ai"><span class="t">Сегодня 13:50</span> Сгенерирован маркетинг-план <span class="tag">Агент</span></div>
-          <div class="ai"><span class="t">Сегодня 12:20</span> Разобрано загруженное фото <span class="tag">Файлы</span></div>
-        </div>
       </div>
 
       <div id="messages"></div>
@@ -296,9 +290,17 @@ async function send(){const inp=$("input");const text=inp.value.trim();if(!text&
   history.push({role:"user",content});
   const b=bubble("ai","");b.innerHTML='<span class="typing"><span></span><span></span><span></span></span>';
   try{const r=await fetch("/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({messages:history})});
-    const d=await r.json();const a=d.answer||(d.detail?("Ошибка: "+d.detail):"Пустой ответ.");b.textContent=a;history.push({role:"assistant",content:a});
-    if(spoken){speak(a);spoken=false;}}
-  catch(e){b.textContent="Не удалось связаться с ИИ. Проверь, что сервер запущен."}
+    const d=await r.json();
+    if(!r.ok){
+      history.pop(); // убираем неудачный запрос, чтобы чат не завис
+      b.textContent = (d.detail&&/multimodal/i.test(d.detail))
+        ? "Эта модель пока не понимает фото. Пиши текстом — отвечу на всё. (Чтобы включить фото, подключи модель со зрением в админке.)"
+        : "Ошибка: "+(d.detail||"модель недоступна");
+    } else {
+      const a=d.answer||"Пустой ответ.";b.textContent=a;history.push({role:"assistant",content:a});
+      if(spoken){speak(a);spoken=false;}
+    }}
+  catch(e){history.pop();b.textContent="Не удалось связаться с ИИ. Проверь, что сервер запущен."}
   b.scrollIntoView({block:"end"})}
 
 // voice
