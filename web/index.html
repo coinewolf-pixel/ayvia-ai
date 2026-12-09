@@ -9,34 +9,25 @@
     --bg:#090a0f; --bg2:#0c0e15; --panel:#13151e; --panel2:#191c27;
     --line:rgba(227,192,74,.16); --line2:rgba(255,255,255,.06);
     --gold:#e6c45a; --text:#f2eef6; --muted:#9aa0b2;
-    --g1:#f6de88; --g2:#d7a73f;
-    --radius:16px;
+    --g1:#f6de88; --g2:#d7a73f; --radius:16px;
   }
   *{box-sizing:border-box;margin:0;padding:0}
   html{scroll-behavior:smooth}
-  body{
-    font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
-    background:var(--bg); color:var(--text); line-height:1.6;
-    -webkit-font-smoothing:antialiased; overflow-x:hidden;
-  }
+  body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+    background:var(--bg);color:var(--text);line-height:1.6;-webkit-font-smoothing:antialiased;overflow-x:hidden}
   .serif{font-family:Georgia,"Times New Roman",serif}
-  .gold{
-    background:linear-gradient(100deg,var(--g1),var(--g2));
-    -webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent;
-  }
+  .gold{background:linear-gradient(100deg,var(--g1),var(--g2));
+    -webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}
   a{color:inherit;text-decoration:none}
   .wrap{max-width:1180px;margin:0 auto;padding:0 24px}
+  svg{display:block}
 
-  /* glow background */
-  body::before{
-    content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;
+  body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;
     background:
       radial-gradient(900px 500px at 78% -5%, rgba(227,192,74,.14), transparent 60%),
       radial-gradient(700px 600px at 0% 20%, rgba(227,192,74,.06), transparent 55%),
-      linear-gradient(180deg,#090a0f, #0b0d13 60%, #090a0f);
-  }
+      linear-gradient(180deg,#090a0f,#0b0d13 60%,#090a0f)}
 
-  /* nav */
   header{position:sticky;top:0;z-index:50;backdrop-filter:blur(12px);
     background:rgba(9,10,15,.72);border-bottom:1px solid var(--line2)}
   nav{display:flex;align-items:center;justify-content:space-between;height:72px}
@@ -47,92 +38,78 @@
   .navr{display:flex;align-items:center;gap:16px}
   .btn{display:inline-flex;align-items:center;gap:8px;border-radius:12px;padding:12px 22px;
     font-weight:600;font-size:15px;cursor:pointer;border:0;transition:.2s;white-space:nowrap}
-  .btn-gold{background:linear-gradient(100deg,var(--g1),var(--g2));color:#1a1407;
-    box-shadow:0 6px 24px rgba(227,192,74,.25)}
+  .btn-gold{background:linear-gradient(100deg,var(--g1),var(--g2));color:#1a1407;box-shadow:0 6px 24px rgba(227,192,74,.25)}
   .btn-gold:hover{transform:translateY(-1px);box-shadow:0 10px 30px rgba(227,192,74,.35)}
   .btn-ghost{background:transparent;color:var(--text);border:1px solid var(--line)}
   .btn-ghost:hover{border-color:var(--gold);background:rgba(227,192,74,.06)}
   @media(max-width:860px){.navlinks{display:none}}
 
-  /* hero */
-  .hero{display:grid;grid-template-columns:1.1fr .9fr;gap:40px;align-items:center;
-    padding:80px 0 70px}
+  .hero{display:grid;grid-template-columns:1.1fr .9fr;gap:40px;align-items:center;padding:84px 0 74px}
   .tag{display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--gold);
-    border:1px solid var(--line);border-radius:100px;padding:7px 14px;margin-bottom:26px;
-    background:rgba(227,192,74,.05)}
+    border:1px solid var(--line);border-radius:100px;padding:7px 14px;margin-bottom:26px;background:rgba(227,192,74,.05)}
   .tag .dot{width:7px;height:7px;border-radius:50%;background:#46d08a;box-shadow:0 0 8px #46d08a}
   h1{font-size:clamp(40px,6vw,66px);line-height:1.05;font-weight:700;letter-spacing:1px}
   .hero p.sub{font-size:19px;color:var(--muted);margin:22px 0 34px;max-width:520px}
   .hero-cta{display:flex;gap:14px;flex-wrap:wrap}
-  .trust{display:flex;gap:28px;margin-top:40px;color:var(--muted);font-size:14px;flex-wrap:wrap}
-  .trust b{color:var(--text);font-size:22px;display:block;font-weight:700}
-  .trust b span{font-size:14px}
 
-  /* hero visual */
   .orb-wrap{position:relative;height:420px;display:flex;align-items:center;justify-content:center}
   .orb{width:230px;height:230px;border-radius:50%;position:relative;
-    background:radial-gradient(circle at 35% 30%, #241d0e, #0c0d12 70%);
-    box-shadow:0 0 90px rgba(227,192,74,.35), inset 0 0 60px rgba(227,192,74,.15);
+    background:radial-gradient(circle at 35% 30%,#241d0e,#0c0d12 70%);
+    box-shadow:0 0 90px rgba(227,192,74,.35),inset 0 0 60px rgba(227,192,74,.15);
     display:flex;align-items:center;justify-content:center}
-  .orb::after{content:"✦";font-size:72px;color:var(--gold);text-shadow:0 0 30px rgba(227,192,74,.6)}
-  .ring{position:absolute;border-radius:50%;border:1px solid var(--line);}
+  .orb svg{width:84px;height:84px;color:var(--gold);filter:drop-shadow(0 0 20px rgba(227,192,74,.6))}
+  .ring{position:absolute;border-radius:50%;border:1px solid var(--line)}
   .ring.r1{width:300px;height:300px;animation:spin 22s linear infinite}
   .ring.r2{width:380px;height:380px;border-color:rgba(227,192,74,.1);animation:spin 34s linear infinite reverse}
   .ring.r3{width:460px;height:460px;border-color:rgba(227,192,74,.06)}
-  .ring .node{position:absolute;top:-5px;left:50%;width:10px;height:10px;border-radius:50%;
-    background:var(--gold);box-shadow:0 0 12px var(--gold)}
+  .ring .node{position:absolute;top:-5px;left:50%;width:10px;height:10px;border-radius:50%;background:var(--gold);box-shadow:0 0 12px var(--gold)}
   @keyframes spin{to{transform:rotate(360deg)}}
-  .float-card{position:absolute;background:var(--panel);border:1px solid var(--line);
-    border-radius:14px;padding:14px 16px;box-shadow:0 20px 50px rgba(0,0,0,.5)}
+  .float-card{position:absolute;background:var(--panel);border:1px solid var(--line);border-radius:14px;
+    padding:14px 16px;box-shadow:0 20px 50px rgba(0,0,0,.5)}
   .fc1{top:36px;right:0;font-size:13px}
   .fc1 .big{font-size:20px;font-weight:700;color:#46d08a}
   .fc2{bottom:40px;left:0;font-size:13px;display:flex;align-items:center;gap:10px}
   .fc2 .ic{width:34px;height:34px;border-radius:9px;background:rgba(227,192,74,.12);
     display:flex;align-items:center;justify-content:center;color:var(--gold)}
+  .fc2 .ic svg{width:18px;height:18px}
   @media(max-width:860px){.hero{grid-template-columns:1fr}.orb-wrap{height:340px}}
 
-  /* section */
   section{padding:64px 0}
   .eyebrow{color:var(--gold);font-size:13px;letter-spacing:3px;font-weight:700;text-transform:uppercase}
   h2{font-size:clamp(28px,4vw,42px);font-weight:700;margin:12px 0 10px;letter-spacing:.5px}
   .lead{color:var(--muted);font-size:17px;max-width:620px}
   .center{text-align:center;margin:0 auto}
 
-  /* feature cards */
   .grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:18px;margin-top:40px}
   .card{background:linear-gradient(180deg,var(--panel),var(--bg2));border:1px solid var(--line2);
     border-radius:var(--radius);padding:26px;transition:.25s}
-  .card:hover{border-color:var(--line);transform:translateY(-4px);
-    box-shadow:0 20px 50px rgba(0,0,0,.4)}
-  .card .ico{width:48px;height:48px;border-radius:12px;display:flex;align-items:center;justify-content:center;
-    background:rgba(227,192,74,.1);color:var(--gold);font-size:22px;margin-bottom:16px}
+  .card:hover{border-color:var(--line);transform:translateY(-4px);box-shadow:0 20px 50px rgba(0,0,0,.4)}
+  .ico{width:48px;height:48px;border-radius:12px;display:flex;align-items:center;justify-content:center;
+    background:rgba(227,192,74,.1);color:var(--gold);margin-bottom:16px}
+  .ico svg{width:24px;height:24px}
   .card h3{font-size:18px;margin-bottom:6px}
   .card p{color:var(--muted);font-size:14.5px}
   @media(max-width:860px){.grid4{grid-template-columns:repeat(2,1fr)}}
   @media(max-width:520px){.grid4{grid-template-columns:1fr}}
 
-  /* flow */
   .flow{display:flex;align-items:stretch;gap:0;margin-top:44px;flex-wrap:wrap;justify-content:center}
-  .step{flex:1;min-width:150px;background:var(--panel);border:1px solid var(--line2);border-radius:14px;
-    padding:20px 18px;text-align:center;position:relative}
+  .step{flex:1;min-width:150px;background:var(--panel);border:1px solid var(--line2);border-radius:14px;padding:20px 18px;text-align:center}
   .step .n{font-size:12px;color:var(--gold);font-weight:700;letter-spacing:2px}
   .step h4{font-size:15px;margin:8px 0 6px}
   .step p{font-size:12.5px;color:var(--muted)}
-  .arrow{display:flex;align-items:center;color:var(--gold);font-size:22px;padding:0 6px;opacity:.6}
+  .arrow{display:flex;align-items:center;color:var(--gold);padding:0 6px;opacity:.6}
+  .arrow svg{width:22px;height:22px}
   @media(max-width:860px){.arrow{transform:rotate(90deg);width:100%;justify-content:center;padding:4px 0}}
 
-  /* dashboard preview */
   .browser{background:var(--panel);border:1px solid var(--line);border-radius:16px;overflow:hidden;
     box-shadow:0 40px 90px rgba(0,0,0,.6);margin-top:44px}
-  .bbar{display:flex;align-items:center;gap:8px;padding:12px 16px;border-bottom:1px solid var(--line2);
-    background:var(--bg2)}
+  .bbar{display:flex;align-items:center;gap:8px;padding:12px 16px;border-bottom:1px solid var(--line2);background:var(--bg2)}
   .bbar .d{width:11px;height:11px;border-radius:50%;background:#2c2f3a}
-  .bbar .url{margin-left:14px;font-size:12px;color:var(--muted);background:#0c0e15;
-    padding:5px 14px;border-radius:7px;border:1px solid var(--line2)}
-  .dash{display:grid;grid-template-columns:180px 1fr;min-height:360px}
+  .bbar .url{margin-left:14px;font-size:12px;color:var(--muted);background:#0c0e15;padding:5px 14px;border-radius:7px;border:1px solid var(--line2)}
+  .dash{display:grid;grid-template-columns:190px 1fr;min-height:360px}
   .dside{background:var(--bg2);border-right:1px solid var(--line2);padding:18px 14px}
-  .dside .di{display:flex;align-items:center;gap:10px;padding:9px 11px;border-radius:9px;
-    font-size:13px;color:var(--muted);margin-bottom:3px}
+  .dside .di{display:flex;align-items:center;gap:10px;padding:9px 11px;border-radius:9px;font-size:13px;color:var(--muted);margin-bottom:3px}
+  .dside .di svg{width:16px;height:16px}
   .dside .di.act{background:rgba(227,192,74,.12);color:var(--gold)}
   .dmain{padding:24px}
   .dmain .row{display:flex;gap:16px;flex-wrap:wrap}
@@ -147,28 +124,23 @@
   .spark i{flex:1;background:linear-gradient(180deg,var(--g1),rgba(215,167,63,.2));border-radius:3px 3px 0 0;display:block}
   @media(max-width:640px){.dash{grid-template-columns:1fr}.dside{display:none}}
 
-  /* business types */
   .biz{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin-top:40px}
   .biz .card{display:flex;align-items:center;gap:14px;padding:20px}
   .biz .ico{margin:0}
   @media(max-width:860px){.biz{grid-template-columns:repeat(2,1fr)}}
   @media(max-width:520px){.biz{grid-template-columns:1fr}}
 
-  /* pricing */
-  .note{background:linear-gradient(180deg,var(--panel),var(--bg2));border:1px solid var(--line);
-    border-radius:var(--radius);padding:30px 34px;color:var(--muted);margin-top:30px}
+  .note{background:linear-gradient(180deg,var(--panel),var(--bg2));border:1px solid var(--line);border-radius:var(--radius);padding:30px 34px;color:var(--muted);margin-top:30px}
   .note b{color:var(--text)}
 
-  /* CTA band */
-  .band{background:linear-gradient(100deg,rgba(227,192,74,.14),rgba(227,192,74,.04));
-    border:1px solid var(--line);border-radius:22px;padding:50px;text-align:center;margin:30px 0}
+  .band{background:linear-gradient(100deg,rgba(227,192,74,.14),rgba(227,192,74,.04));border:1px solid var(--line);border-radius:22px;padding:50px;text-align:center;margin:30px 0}
   .band h2{margin-bottom:10px}
-
-  footer{border-top:1px solid var(--line2);padding:40px 0;color:var(--muted);font-size:14px;
-    display:flex;justify-content:space-between;flex-wrap:wrap;gap:16px}
+  footer{border-top:1px solid var(--line2);padding:40px 0;color:var(--muted);font-size:14px}
 </style>
 </head>
 <body>
+
+<!-- ===== reusable SVG icons are inlined below ===== -->
 
 <header><div class="wrap"><nav>
   <div class="logo serif">AYVIA<small>ARTIFICIAL INTELLIGENCE</small></div>
@@ -191,24 +163,28 @@
       <span class="tag"><span class="dot"></span> AYVIA AI · Beta</span>
       <h1>Ваш <span class="gold serif">интеллектуальный</span><br>помощник для бизнеса</h1>
       <p class="sub">Your Business. Your AI. Your Control. Общайтесь голосом и текстом,
-        анализируйте продажи, автоматизируйте задачи — на базе лучших моделей и ваших данных.</p>
+        анализируйте продажи и автоматизируйте задачи — на базе ваших данных.</p>
       <div class="hero-cta">
         <a href="#cta" class="btn btn-gold">Попробовать бесплатно →</a>
-        <a href="#how" class="btn btn-ghost">▶ Как это работает</a>
-      </div>
-      <div class="trust">
-        <div><b>OpenAI · Gemini · Claude</b><span>единый AI Router</span></div>
-        <div><b>24/7<span></span></b>всегда на связи</div>
-        <div><b>5 языков</b>включая армянский</div>
+        <a href="#how" class="btn btn-ghost">Как это работает</a>
       </div>
     </div>
     <div class="orb-wrap">
       <div class="ring r3"></div>
       <div class="ring r2"><span class="node"></span></div>
       <div class="ring r1"><span class="node"></span></div>
-      <div class="orb"></div>
+      <div class="orb">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 2l2.2 6.3L20.5 11l-6.3 2.2L12 20l-2.2-6.8L3.5 11l6.3-2.7z"/>
+        </svg>
+      </div>
       <div class="float-card fc1">Продажи сегодня<div class="big">285 000 ֏ ↑12%</div></div>
-      <div class="float-card fc2"><span class="ic">🎙</span><div>Голосовой помощник<br><span style="color:var(--muted)">«Покажи заказы»</span></div></div>
+      <div class="float-card fc2">
+        <span class="ic">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 19v3"/></svg>
+        </span>
+        <div>Голосовой помощник<br><span style="color:var(--muted)">«Покажи заказы»</span></div>
+      </div>
     </div>
   </div>
 </div>
@@ -221,10 +197,21 @@
     <p class="lead center">Один помощник — четыре канала. Выбирайте, как удобнее вам и вашей команде.</p>
   </div>
   <div class="grid4">
-    <div class="card"><div class="ico">💬</div><h3>AI Chat</h3><p>Общение текстом: вопросы, отчёты, идеи и готовые решения в одном окне.</p></div>
-    <div class="card"><div class="ico">🎙</div><h3>AI Voice</h3><p>Живой разговор голосом — просто скажите, что нужно, и получите ответ.</p></div>
-    <div class="card"><div class="ico">📊</div><h3>AI Intelligence</h3><p>Анализ бизнеса: продажи, клиенты, тренды и рекомендации на ваших данных.</p></div>
-    <div class="card"><div class="ico">🤖</div><h3>AI Bot</h3><p>Отдельный канал в Telegram — помощник отвечает клиентам и вам автоматически.</p></div>
+    <div class="card"><div class="ico">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+    </div><h3>AI Chat</h3><p>Общение текстом: вопросы, отчёты и готовые решения в одном окне.</p></div>
+
+    <div class="card"><div class="ico">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 19v3"/></svg>
+    </div><h3>AI Voice</h3><p>Живой разговор голосом — просто скажите, что нужно, и получите ответ.</p></div>
+
+    <div class="card"><div class="ico">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 14l3.5-4 3 3L21 6"/></svg>
+    </div><h3>AI Intelligence</h3><p>Анализ бизнеса: продажи, клиенты, тренды и рекомендации на ваших данных.</p></div>
+
+    <div class="card"><div class="ico">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 8V4M9 4h6"/><circle cx="9" cy="14" r="1"/><circle cx="15" cy="14" r="1"/></svg>
+    </div><h3>AI Bot</h3><p>Отдельный канал в Telegram — помощник отвечает клиентам и вам.</p></div>
   </div>
 </div></section>
 
@@ -237,13 +224,13 @@
   </div>
   <div class="flow">
     <div class="step"><div class="n">01</div><h4>Голос или текст</h4><p>Микрофон, браузер или телефон</p></div>
-    <div class="arrow">→</div>
-    <div class="step"><div class="n">02</div><h4>AYVIA Voice Engine</h4><p>Распознавание речи и озвучка ответа</p></div>
-    <div class="arrow">→</div>
-    <div class="step"><div class="n">03</div><h4>AI Engine · Router</h4><p>OpenAI · Gemini · Claude — лучший под задачу</p></div>
-    <div class="arrow">→</div>
-    <div class="step"><div class="n">04</div><h4>Business Context</h4><p>Данные компании и разрешённые функции</p></div>
-    <div class="arrow">→</div>
+    <div class="arrow"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg></div>
+    <div class="step"><div class="n">02</div><h4>Voice Engine</h4><p>Распознавание речи и озвучка</p></div>
+    <div class="arrow"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg></div>
+    <div class="step"><div class="n">03</div><h4>AI Engine · Router</h4><p>Подбор лучшей модели под задачу</p></div>
+    <div class="arrow"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg></div>
+    <div class="step"><div class="n">04</div><h4>Business Context</h4><p>Данные и разрешённые функции</p></div>
+    <div class="arrow"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg></div>
     <div class="step"><div class="n">05</div><h4>Ответ AYVIA</h4><p>Голос · текст · отчёт · действие</p></div>
   </div>
 </div></section>
@@ -256,18 +243,17 @@
     <p class="lead center">Бронирования, заказы, клиенты и аналитика рядом с вашим ИИ-помощником.</p>
   </div>
   <div class="browser">
-    <div class="bbar"><span class="d"></span><span class="d"></span><span class="d"></span>
-      <span class="url">app.ayvia.am</span></div>
+    <div class="bbar"><span class="d"></span><span class="d"></span><span class="d"></span><span class="url">app.ayvia.am</span></div>
     <div class="dash">
       <div class="dside">
         <div class="logo serif" style="font-size:18px;margin-bottom:16px">AYVIA<small style="font-size:7px">BUSINESS</small></div>
-        <div class="di">🏠 Главная</div>
-        <div class="di">📅 Бронирования</div>
-        <div class="di">🧾 Заказы</div>
-        <div class="di">👥 Клиенты</div>
-        <div class="di act">✦ AYVIA AI</div>
-        <div class="di">📈 Аналитика</div>
-        <div class="di">⚙ Настройки</div>
+        <div class="di"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l9-8 9 8M5 10v10h14V10"/></svg> Главная</div>
+        <div class="di"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M3 10h18M8 2v4M16 2v4"/></svg> Бронирования</div>
+        <div class="di"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2h12v20l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6"/></svg> Заказы</div>
+        <div class="di"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3"/><path d="M3 20a6 6 0 0 1 12 0M16 5.5a3 3 0 0 1 0 5M21 20a6 6 0 0 0-4.5-5.8"/></svg> Клиенты</div>
+        <div class="di act"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l2.2 6.3L20.5 11l-6.3 2.2L12 20l-2.2-6.8L3.5 11l6.3-2.7z"/></svg> AYVIA AI</div>
+        <div class="di"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 14l3.5-4 3 3L21 6"/></svg> Аналитика</div>
+        <div class="di"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/></svg> Настройки</div>
       </div>
       <div class="dmain">
         <div class="row">
@@ -277,7 +263,7 @@
         </div>
         <div class="chat">
           <div class="bub me">Покажи продажи за сегодня</div>
-          <div class="bub" style="margin-top:10px">Сегодня ресторан заработал <b>285 000 ֏</b> — 47 заказов, это на <b style="color:#46d08a">+12%</b> больше, чем вчера. 🎉
+          <div class="bub" style="margin-top:10px">Сегодня ресторан заработал <b>285 000 ֏</b> — 47 заказов, это на <b style="color:#46d08a">+12%</b> больше, чем вчера.
             <div class="spark"><i style="height:30%"></i><i style="height:45%"></i><i style="height:40%"></i><i style="height:60%"></i><i style="height:55%"></i><i style="height:75%"></i><i style="height:70%"></i><i style="height:92%"></i></div>
           </div>
         </div>
@@ -294,16 +280,16 @@
     <p class="lead center">Готовые сценарии для разных сфер — настраиваются под вашу компанию.</p>
   </div>
   <div class="biz">
-    <div class="card"><div class="ico">🍽</div><div><h3>Ресторан и кафе</h3><p>Брони, меню, заказы</p></div></div>
-    <div class="card"><div class="ico">✂️</div><div><h3>Салон красоты</h3><p>Запись и клиенты</p></div></div>
-    <div class="card"><div class="ico">🛍</div><div><h3>Магазин и торговля</h3><p>Товары и продажи</p></div></div>
-    <div class="card"><div class="ico">🚚</div><div><h3>Доставка и логистика</h3><p>Маршруты и статусы</p></div></div>
+    <div class="card"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2v8M3 2v5a3 3 0 0 0 6 0V2M6 10v12M18 2c-1.8 1.5-2 4.5-2 6s.5 2.5 2 3v11"/></svg></div><div><h3>Ресторан и кафе</h3><p>Брони, меню, заказы</p></div></div>
+    <div class="card"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4L8.1 15.9M14.5 14.5L20 20M8.1 8.1L12 12"/></svg></div><div><h3>Салон красоты</h3><p>Запись и клиенты</p></div></div>
+    <div class="card"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2l-2 4v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6l-2-4zM4 6h16M16 10a4 4 0 0 1-8 0"/></svg></div><div><h3>Магазин и торговля</h3><p>Товары и продажи</p></div></div>
+    <div class="card"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M1 4h14v12H1zM15 8h4l3 3v5h-7"/><circle cx="5.5" cy="18.5" r="1.8"/><circle cx="18" cy="18.5" r="1.8"/></svg></div><div><h3>Доставка и логистика</h3><p>Маршруты и статусы</p></div></div>
   </div>
 
   <div class="note">
     <b>Честная и прозрачная модель.</b> AYVIA — это сервис по подписке: вы платите за доступ и
-    AI-кредиты (за реальное использование), а взамен сразу получаете работающий инструмент.
-    Никаких «вкладов под проценты» — только оплата услуги, как у любого нормального SaaS.
+    AI-кредиты (за реальное использование) и сразу получаете работающий инструмент. Никаких
+    «вкладов под проценты» — только оплата услуги, как у любого нормального SaaS.
   </div>
 </div></section>
 
@@ -317,7 +303,7 @@
   </div>
 </div></section>
 
-<footer><div class="wrap" style="display:flex;justify-content:space-between;width:100%;flex-wrap:wrap;gap:16px">
+<footer><div class="wrap" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:16px">
   <div class="logo serif" style="font-size:20px">AYVIA<small>ARTIFICIAL INTELLIGENCE</small></div>
   <div>© 2026 AYVIA · Ереван, Армения · <a href="https://ayvia.am" class="gold">ayvia.am</a></div>
 </div></footer>
