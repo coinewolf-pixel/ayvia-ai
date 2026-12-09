@@ -18,6 +18,12 @@ from aiogram.filters import Command
 BOT_TOKEN = os.getenv("AYVIA_BOT_TOKEN", "")
 SERVER = os.getenv("AYVIA_SERVER", "http://localhost:8187")
 
+if not BOT_TOKEN or BOT_TOKEN == "токен_от_BotFather":
+    print("AYVIA_BOT_TOKEN не задан в .env — бот не запускается.")
+    print("Это не ошибка: сервер ИИ работает и без бота (проверь http://<IP>:8187/docs).")
+    print("Когда получишь токен у @BotFather — впиши его в .env и запусти снова.")
+    raise SystemExit(0)
+
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 

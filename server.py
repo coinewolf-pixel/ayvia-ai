@@ -23,6 +23,13 @@ CHAIN_URL = os.getenv("AYVIA_CHAIN_URL", "http://localhost:8167")
 app = FastAPI(title="Ayvia AI Coordinator")
 
 
+@app.get("/")
+def root():
+    """Проверка, что сервер жив. Открой этот адрес в браузере."""
+    return {"service": "Ayvia AI", "status": "ok",
+            "endpoints": ["/chat", "/ask_law", "/balance/{id}", "/docs"]}
+
+
 class ChatIn(BaseModel):
     messages: list[dict]
     served_by: str | None = None  # id участника, чья видеокарта обслужила запрос
