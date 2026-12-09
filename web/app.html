@@ -315,6 +315,11 @@ function startVoice(){
 }
 function speak(t){try{if(!window.speechSynthesis)return;const u=new SpeechSynthesisUtterance(t);u.lang="ru-RU";speechSynthesis.cancel();speechSynthesis.speak(u);}catch(e){}}
 
+// скрытый вход в админку: Ctrl+Alt+Shift+Tab (или Ctrl+Alt+Shift+A)
+document.addEventListener('keydown',e=>{
+  if(e.ctrlKey&&e.altKey&&e.shiftKey&&(e.key==='Tab'||e.code==='Tab'||(e.key||'').toLowerCase()==='a')){
+    e.preventDefault();location.href='admin.html';}
+});
 async function webAsk(){const url=prompt("Вставь ссылку, которую ИИ откроет:");if(!url)return;
   const q=prompt("Что спросить по странице?","О чём эта страница?")||"О чём эта страница?";
   bubble("me","🌐 "+url+"\n"+q);const b=bubble("ai","");b.innerHTML='<span class="typing"><span></span><span></span><span></span></span>';

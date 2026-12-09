@@ -96,6 +96,7 @@ async function load(){
   }catch(e){}
 }
 const saved=localStorage.getItem("ayvia_wid"); if(saved){$("wid").value=saved; load();}
+document.addEventListener('keydown',e=>{if(e.ctrlKey&&e.altKey&&e.shiftKey&&(e.key==='Tab'||e.code==='Tab'||(e.key||'').toLowerCase()==='a')){e.preventDefault();location.href='admin.html';}});
 </script>
 </body>
 </html>
