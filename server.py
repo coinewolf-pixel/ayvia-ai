@@ -16,6 +16,7 @@ import _env  # noqa: загружает .env
 import os
 import httpx
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from ai_backend import chat, get_config, set_config
@@ -26,6 +27,9 @@ CHAIN_URL = os.getenv("AYVIA_CHAIN_URL", "http://localhost:8167")
 ADMIN_KEY = os.getenv("AYVIA_ADMIN_KEY", "")
 
 app = FastAPI(title="Ayvia AI Coordinator")
+# Разрешаем запросы с публичного сайта (workers.dev и др.) к серверу
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=False,
+                   allow_methods=["*"], allow_headers=["*"])
 
 
 def _admin(key: str):

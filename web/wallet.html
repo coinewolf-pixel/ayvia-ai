@@ -70,6 +70,7 @@
 
 <script>
 const $=id=>document.getElementById(id);
+const API=(()=>{const p=new URLSearchParams(location.search).get('api');if(p){localStorage.setItem('ayvia_api',p.replace(/\/+$/,''));history.replaceState({},'',location.pathname);}return localStorage.getItem('ayvia_api')||'';})();
 const types={inference:"обслуживание ИИ",training:"обучение",validation:"проверка",rlhf:"оценка ответов",spend:"списание"};
 function fmtTs(t){try{return new Date(t*1000).toLocaleString('ru-RU')}catch(e){return ''}}
 async function load(){
@@ -77,12 +78,12 @@ async function load(){
   localStorage.setItem("ayvia_wid",id);
   $("hint").textContent="Загружаю...";
   try{
-    const b=await (await fetch("/balance/"+encodeURIComponent(id))).json();
+    const b=await (await fetch(API+"/balance/"+encodeURIComponent(id))).json();
     $("credits").textContent=(b.credits??0);
     $("bal").style.display="block"; $("hint").textContent="";
   }catch(e){$("hint").textContent="Не удалось получить баланс. Сервер запущен?";return}
   try{
-    const l=await (await fetch("/ledger")).json();
+    const l=await (await fetch(API+"/ledger")).json();
     const rows=[];
     (l.blocks||[]).forEach(bl=>(bl.records||[]).forEach(r=>{if(r.worker_id===id)rows.push(r)}));
     rows.reverse();

@@ -115,11 +115,12 @@
 
 <script>
 const $=id=>document.getElementById(id);
+const API=(()=>{const p=new URLSearchParams(location.search).get('api');if(p){localStorage.setItem('ayvia_api',p.replace(/\/+$/,''));history.replaceState({},'',location.pathname);}return localStorage.getItem('ayvia_api')||'';})();
 let KEY=localStorage.getItem("ayvia_admin")||"";
 
 async function enter(){
   KEY=$("key").value.trim();
-  const r=await fetch("/admin/model?key="+encodeURIComponent(KEY));
+  const r=await fetch(API+"/admin/model?key="+encodeURIComponent(KEY));
   if(r.ok){ localStorage.setItem("ayvia_admin",KEY); showPanel(await r.json()); }
   else{ $("gateMsg").innerHTML='<span class="err">Неверный ключ.</span>'; }
 }
@@ -130,7 +131,7 @@ function showPanel(cfg){
 }
 async function loadStats(){
   try{
-    const s=await (await fetch("/stats")).json();
+    const s=await (await fetch(API+"/stats")).json();
     $("s_blocks").textContent=s.blocks; $("s_part").textContent=s.participants;
     $("s_cred").textContent=s.total_credits; $("s_valid").textContent=s.valid?"✓ ок":"✗";
     const tb=$("leader"); tb.innerHTML="";
@@ -145,7 +146,7 @@ async function saveModel(){
   const body={key:KEY,base_url:$("m_url").value.trim(),model:$("m_model").value.trim()};
   const k=$("m_key").value.trim(); if(k)body.api_key=k;
   try{
-    const r=await fetch("/admin/model",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+    const r=await fetch(API+"/admin/model",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
     const d=await r.json();
     if(r.ok){ $("modelOut").innerHTML='<span class="ok">Подключено:</span> '+d.config.model+' · '+d.config.base_url;
       $("curModel").textContent=d.config.model; $("curUrl").textContent=d.config.base_url; }
@@ -156,13 +157,13 @@ async function readPage(){
   const url=$("r_url").value.trim(); if(!url)return;
   $("readOut").textContent="Открываю страницу...";
   try{
-    const r=await fetch("/read",{method:"POST",headers:{"Content-Type":"application/json"},
+    const r=await fetch(API+"/read",{method:"POST",headers:{"Content-Type":"application/json"},
       body:JSON.stringify({url,question:$("r_q").value.trim()||"О чём эта страница?"})});
     const d=await r.json();
     $("readOut").textContent = r.ok ? d.answer : ("Ошибка: "+(d.detail||""));
   }catch(e){$("readOut").textContent="Не удалось открыть страницу.";}
 }
-if(KEY){ fetch("/admin/model?key="+encodeURIComponent(KEY)).then(r=>r.ok?r.json().then(showPanel):null); }
+if(KEY){ fetch(API+"/admin/model?key="+encodeURIComponent(KEY)).then(r=>r.ok?r.json().then(showPanel):null); }
 </script>
 </body>
 </html>
