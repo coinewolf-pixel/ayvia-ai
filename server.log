@@ -1,8 +1,0 @@
-/home/ayvia/ayvia-ai/venv/lib/python3.14/site-packages/urllib3/contrib/socks.py:50: DependencyWarning: SOCKS support in urllib3 requires the installation of optional dependencies: specifically, PySocks.  For more information, see https://urllib3.readthedocs.io/en/latest/advanced-usage.html#socks-proxies
-  warnings.warn(
-INFO:     Started server process [60653]
-INFO:     Waiting for application startup.
-INFO:     Application startup complete.
-INFO:     Uvicorn running on http://0.0.0.0:8187 (Press CTRL+C to quit)
-INFO:     192.168.50.76:0 - "GET /favicon.ico HTTP/1.0" 404 Not Found
-INFO:     192.168.50.76:0 - "POST /assistant HTTP/1.0" 200 OK

@@ -7,3 +7,4 @@ data/*.txt
 !data/README.txt
 data/providers.json
 data/voices/
+*.log
