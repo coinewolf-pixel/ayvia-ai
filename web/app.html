@@ -378,18 +378,21 @@ async function browseSite(url, question){
   if(!/^https?:\/\//i.test(url)) url="https://"+url;
   const b=bubble("ai","");b.innerHTML=TYP+' открываю и изучаю сайт…';
   // изучаем содержимое
-  let answer="";
+  let answer="",readOk=false;
   try{
     const leftover=(question||"").replace(url,"").replace(/^https?:\/\/\S+/,"").trim();
     const q=leftover.length>4?leftover:"Кратко расскажи, о чём этот сайт и что на нём есть.";
     const r=await fetch(API+"/read",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({url,question:q})});
-    const d=await r.json();answer=r.ok?d.answer:("Текст прочитать не удалось: "+(d.detail||""));
-  }catch(e){answer="Сайт открыт, но текст прочитать не удалось (возможно, сайт недоступен).";}
+    const d=await r.json();readOk=r.ok;answer=r.ok?d.answer:(d.detail||"");
+  }catch(e){answer="";}
   b.innerHTML="";
+  if(!readOk){
+    b.textContent="Не удалось открыть «"+url+"». Проверь адрес — похоже, сайт не существует, не запущен или написан с опечаткой. Попробуй на живом сайте, например wikipedia.org.";
+    b.scrollIntoView({block:"end"});return;
+  }
   const im=new Image();im.alt="скриншот";im.style.cssText="max-width:100%;border:1px solid #333;border-radius:12px;display:block;margin-bottom:10px";
   const shot="https://s.wordpress.com/mshots/v1/"+encodeURIComponent(url)+"?w=1200";
   im.src=shot;
-  // mShots часто готовит скрин со 2-й попытки — обновим пару раз
   let tries=0;const retry=()=>{if(tries++<3)setTimeout(()=>{im.src=shot+"&r="+tries},3000);};
   im.onerror=retry;setTimeout(retry,3500);
   b.appendChild(im);
