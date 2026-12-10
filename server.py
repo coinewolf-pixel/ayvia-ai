@@ -43,6 +43,8 @@ from live_browser import router as live_browser_router  # noqa: E402
 app.include_router(live_browser_router)
 from autonomous_agent import router as auto_agent_router  # noqa: E402
 app.include_router(auto_agent_router)
+from manual_browser import router as manual_router  # noqa: E402
+app.include_router(manual_router)
 
 def _admin(key: str):
     if not ADMIN_KEY or key != ADMIN_KEY:
