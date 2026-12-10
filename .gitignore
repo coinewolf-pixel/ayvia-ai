@@ -10,3 +10,10 @@ data/voices/
 *.log
 data/*.jsonl
 data/training_dataset.jsonl
+ComfyUI/
+models/
+*.safetensors
+*.ckpt
+*.pt
+*.pth
+*.gguf
