@@ -94,6 +94,7 @@ def _run_loop(goal: str, max_steps: int):
             except Exception:
                 start_url = "https://www.google.com"
             page.goto(start_url, wait_until="domcontentloaded", timeout=25000)
+            page.wait_for_timeout(2500)  # дать странице (и JS-проверкам) прогрузиться
 
             for step in range(1, max_steps + 1):
                 with _lock:

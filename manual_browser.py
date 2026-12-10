@@ -69,7 +69,7 @@ def _worker_loop() -> None:
                         page.mouse.wheel(0, int(cmd.get("dy", 600)))
                     elif op == "back":
                         page.go_back(timeout=15000)
-                    page.wait_for_timeout(1000)
+                    page.wait_for_timeout(2500 if op == "open" else 900)
                     _snap(page)
                     cmd["result"]["ok"] = True
                 except Exception as e:
