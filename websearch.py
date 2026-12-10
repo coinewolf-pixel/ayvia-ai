@@ -63,6 +63,32 @@ def _wikipedia(q: str) -> list[dict]:
     return [{"title": t, "url": u, "snippet": de} for t, de, u in zip(d[1], d[2], d[3])]
 
 
+def _browser_search(q: str) -> list[dict]:
+    """Запасной поиск через настоящий браузер (Playwright): DuckDuckGo часто
+    не отдаёт результаты на простой HTTP-запрос, а страницу выдачи браузер
+    открывает нормально. Это обычный просмотр выдачи, без обхода защиты."""
+    try:
+        from browser import fetch_page_sync
+        u = "https://html.duckduckgo.com/html/?q=" + urllib.parse.quote(q)
+        data = fetch_page_sync(u, wait_js=True)
+        out: list[dict] = []
+        seen = set()
+        for link in data.get("links", []):
+            href = _unwrap(link.get("href", ""))
+            text = (link.get("text") or "").strip()
+            if not href.startswith("http") or "duckduckgo.com" in href:
+                continue
+            if href in seen or len(text) < 3:
+                continue
+            seen.add(href)
+            out.append({"title": text, "url": href, "snippet": ""})
+            if len(out) >= 6:
+                break
+        return out
+    except Exception:
+        return []
+
+
 def search(query: str, k: int = 6) -> list[dict]:
     for fn in (_ddg_html, _ddg_lite, _wikipedia):
         try:
@@ -71,6 +97,13 @@ def search(query: str, k: int = 6) -> list[dict]:
                 return res[:k]
         except Exception:
             continue
+    # надёжный запас — поиск через настоящий браузер
+    try:
+        res = _browser_search(query)
+        if res:
+            return res[:k]
+    except Exception:
+        pass
     return []
 
 
