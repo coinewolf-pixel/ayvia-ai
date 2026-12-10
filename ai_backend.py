@@ -2,6 +2,7 @@ from __future__ import annotations
 import _env  # noqa: загружает .env
 import json
 import os
+import re
 import threading
 
 from openai import OpenAI
@@ -49,6 +50,14 @@ _state = {"primary": "local", "providers": {}, "media": {}, "voice": "irina",
 # CONFIG зеркалит основного провайдера — им пользуются coder/media/router напрямую.
 CONFIG = {"base_url": PROVIDERS["local"]["base_url"], "api_key": "ollama",
           "model": PROVIDERS["local"]["model"]}
+
+# Отдельная модель для NSFW / сложных запросов
+NSFW_MODEL = os.getenv("NSFW_MODEL", "").strip()
+
+_NSFW_RE = re.compile(
+    r"\b(sex|seks|sexx|porn|porno|xxx|nsfw|golaya|goluy|goly|naked|nude|"
+    r"секс|порно|голая|голый|голые|трах|еба|хуй|пизд|сосать|ебать|"
+    r"pra sex|pro sex|sex pro|nsfw|adult)", re.I)
 
 
 class VisionUnavailable(Exception):
@@ -134,6 +143,9 @@ def _client(p: str) -> OpenAI:
     return OpenAI(base_url=_base_for(p), api_key=_key_for(p) or "x")
 
 
+def _is_nsfw(text: str) -> bool:
+    return bool(_NSFW_RE.search(text or ""))
+
 
 def _pick_local_text_model(messages: list[dict], explicit_model: str | None) -> str:
     if explicit_model:
@@ -143,6 +155,9 @@ def _pick_local_text_model(messages: list[dict], explicit_model: str | None) -> 
         if m.get("role") == "user" and isinstance(m.get("content"), str):
             last_text = m["content"].lower()
             break
+    # NSFW-модель имеет приоритет
+    if NSFW_MODEL and _is_nsfw(last_text):
+        return NSFW_MODEL
     coder_kw = ("код", "code", "сайт", "html", "css", "js", "javascript", "python", "react", "api", "верстк", "дизайн", "design", "скрипт", "ошибк", "bug", "sql", "fastapi")
     reason_kw = ("подумай", "глубоко", "проанализируй", "анализ", "стратег", "архитектур", "логик", "математ", "сравни", "почему", "think", "reason", "atkroi", "открой")
     if any(k in last_text for k in coder_kw):
@@ -287,6 +302,7 @@ def status() -> dict:
         "voice": _state.get("voice", "irina"),
         "voices": all_voices,
         "voices_ready": voices_ready,
+        "nsfw_model": NSFW_MODEL or None,
         "providers": [{
             "id": p, "label": PROVIDERS[p]["label"], "vision": PROVIDERS[p]["vision"],
             "needs_key": PROVIDERS[p]["needs_key"], "configured": configured(p),
