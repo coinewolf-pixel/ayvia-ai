@@ -1,0 +1,16 @@
+[Unit]
+Description=Ayvia AI server (FastAPI :8187)
+After=network-online.target ollama.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ayvia
+WorkingDirectory=/home/ayvia/ayvia-ai
+Environment=PATH=/home/ayvia/ayvia-ai/venv/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/home/ayvia/ayvia-ai/venv/bin/python -m uvicorn server:app --host 0.0.0.0 --port 8187
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

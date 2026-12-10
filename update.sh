@@ -10,10 +10,16 @@ AFTER=$(git rev-parse HEAD)
 
 if [ "$BEFORE" != "$AFTER" ]; then
   echo "[ayvia-ai] найдено обновление ($AFTER) — перезапускаю..."
-  pkill -f "uvicorn server:app" 2>/dev/null || true
-  pkill -f "bot.py" 2>/dev/null || true
-  sleep 1
-  bash start.sh
+  if systemctl is-active --quiet ayvia-ai 2>/dev/null; then
+    # сервер под управлением systemd — перезапускаем через него (без двойного запуска)
+    sudo -n systemctl restart ayvia-chain ayvia-ai 2>/dev/null \
+      || echo "[ayvia-ai] нужен sudo для перезапуска: sudo systemctl restart ayvia-ai ayvia-chain"
+  else
+    pkill -f "uvicorn server:app" 2>/dev/null || true
+    pkill -f "bot.py" 2>/dev/null || true
+    sleep 1
+    bash start.sh
+  fi
 else
   echo "[ayvia-ai] обновлений нет."
 fi
