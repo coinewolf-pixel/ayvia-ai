@@ -78,25 +78,12 @@
       <table><thead><tr><th>#</th><th>Участник</th><th>Кредиты</th></tr></thead><tbody id="leader"></tbody></table>
     </div>
 
-    <!-- model / API -->
+    <!-- провайдеры / модели -->
     <div class="panel">
-      <h2>🧠 Мозг: модель и API</h2>
-      <p class="muted">Подключи любой OpenAI-совместимый API — свой Qwen или внешнюю модель. Меняется на лету.</p>
-      <p class="muted" style="margin-top:8px">Текущая модель: <b id="curModel" class="gold">—</b> · <span id="curUrl"></span></p>
-      <div class="presets">
-        <button class="ghost" onclick="preset('http://localhost:11434/v1','ollama','qwen2.5:7b')">Qwen / Ollama</button>
-        <button class="ghost" onclick="preset('https://openrouter.ai/api/v1','','qwen/qwen-2.5-7b-instruct')">OpenRouter</button>
-        <button class="ghost" onclick="preset('https://api.deepseek.com/v1','','deepseek-chat')">DeepSeek</button>
-        <button class="ghost" onclick="preset('https://api.openai.com/v1','','gpt-4o-mini')">OpenAI</button>
-      </div>
-      <div class="row2">
-        <div><label>Base URL</label><input id="m_url" placeholder="https://..."></div>
-        <div><label>Модель</label><input id="m_model" placeholder="имя модели"></div>
-      </div>
-      <label>API-ключ (оставь пустым, чтобы не менять)</label>
-      <input id="m_key" type="password" placeholder="sk-...">
-      <div style="margin-top:14px"><button class="btn" onclick="saveModel()">Сохранить и подключить</button></div>
-      <div class="out" id="modelOut"></div>
+      <h2>🧠 Модели и ключи</h2>
+      <p class="muted">Вводишь ключ — модель подключается, и ИИ сам переключается: обычный текст → основная модель, фото → модель со зрением.</p>
+      <p class="muted" style="margin-top:6px">Основная: <b id="curPrimary" class="gold">—</b> · Для фото (зрение): <b id="curVision" class="gold">—</b></p>
+      <div id="provList" style="margin-top:12px"></div>
     </div>
 
     <!-- web reading -->
@@ -120,14 +107,55 @@ let KEY=localStorage.getItem("ayvia_admin")||"";
 
 async function enter(){
   KEY=$("key").value.trim();
-  const r=await fetch(API+"/admin/model?key="+encodeURIComponent(KEY));
+  const r=await fetch(API+"/admin/providers?key="+encodeURIComponent(KEY));
   if(r.ok){ localStorage.setItem("ayvia_admin",KEY); showPanel(await r.json()); }
   else{ $("gateMsg").innerHTML='<span class="err">Неверный ключ.</span>'; }
 }
-function showPanel(cfg){
+function showPanel(st){
   $("gate").style.display="none"; $("panel").style.display="block";
-  if(cfg){ $("curModel").textContent=cfg.model; $("curUrl").textContent=cfg.base_url; $("m_url").value=cfg.base_url; $("m_model").value=cfg.model; }
+  if(st) renderProviders(st);
   loadStats();
+}
+function esc(s){return (s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+function renderProviders(st){
+  $("curPrimary").textContent=(st.providers.find(p=>p.is_primary)||{}).label||"—";
+  const vp=st.providers.find(p=>p.id===st.vision_provider);
+  $("curVision").textContent=vp?vp.label:"нет — добавь ключ Gemini / Claude / OpenAI";
+  const box="border:1px solid #333;border-radius:12px;padding:14px;margin:10px 0";
+  const tag="display:inline-block;font-size:12px;padding:2px 8px;border-radius:20px;background:#2a2a2a;margin-left:6px";
+  let html="";
+  st.providers.forEach(p=>{
+    html+='<div style="'+box+'"><div style="margin-bottom:8px"><b>'+esc(p.label)+'</b>'
+      +(p.vision?'<span style="'+tag+'">зрение</span>':'')
+      +(p.configured?'<span style="'+tag+'" class="ok">✓ подключено</span>':'')
+      +(p.is_primary?'<span style="'+tag+'" class="gold">основная</span>':'')+'</div>'
+      +'<div class="row2">'
+      +(p.id==='custom'?'<div><label>Base URL</label><input id="bu_'+p.id+'" placeholder="https://..." value="'+esc(p.base_url)+'"></div>':'')
+      +'<div><label>Модель</label><input id="mdl_'+p.id+'" placeholder="'+esc(p.model)+'" value="'+esc(p.model)+'"></div>'
+      +(p.needs_key?'<div><label>API-ключ</label><input id="k_'+p.id+'" type="password" placeholder="оставь пустым — не менять"></div>':'')
+      +'</div><div style="margin-top:10px"><button class="btn" onclick="saveProv(\''+p.id+'\')">Сохранить</button> '
+      +(p.id!=='local'||p.configured?'<button class="ghost" onclick="saveProv(\''+p.id+'\',true)">Сделать основной</button>':'')
+      +'</div></div>';
+  });
+  html+='<h3 class="muted" style="margin-top:16px">Голос и видео (ключ сохраняем, подключим отдельными модулями)</h3>';
+  st.media.forEach(m=>{
+    html+='<div style="'+box+'"><div style="margin-bottom:8px"><b>'+esc(m.label)+'</b>'
+      +(m.configured?'<span style="'+tag+'" class="ok">✓ ключ сохранён</span>':'')+'</div>'
+      +'<div class="row2"><div><label>API-ключ</label><input id="k_'+m.id+'" type="password" placeholder="ключ"></div></div>'
+      +'<div style="margin-top:10px"><button class="btn" onclick="saveProv(\''+m.id+'\')">Сохранить ключ</button></div></div>';
+  });
+  $("provList").innerHTML=html;
+}
+async function saveProv(id,primary){
+  const body={key:KEY,provider:id,make_primary:!!primary};
+  const k=$("k_"+id); if(k&&k.value.trim())body.api_key=k.value.trim();
+  const mdl=$("mdl_"+id); if(mdl&&mdl.value.trim())body.model=mdl.value.trim();
+  const bu=$("bu_"+id); if(bu&&bu.value.trim())body.base_url=bu.value.trim();
+  try{
+    const r=await fetch(API+"/admin/providers",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+    const d=await r.json();
+    if(r.ok)renderProviders(d.status); else alert(d.detail||"Ошибка");
+  }catch(e){alert("Нет связи с сервером");}
 }
 async function loadStats(){
   try{
@@ -140,19 +168,6 @@ async function loadStats(){
     if(!(s.leaderboard||[]).length) tb.innerHTML='<tr><td colspan=3 class="muted">Пока нет начислений.</td></tr>';
   }catch(e){}
 }
-function preset(u,k,m){ $("m_url").value=u; $("m_key").value=k; $("m_model").value=m; }
-async function saveModel(){
-  $("modelOut").textContent="Сохраняю...";
-  const body={key:KEY,base_url:$("m_url").value.trim(),model:$("m_model").value.trim()};
-  const k=$("m_key").value.trim(); if(k)body.api_key=k;
-  try{
-    const r=await fetch(API+"/admin/model",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
-    const d=await r.json();
-    if(r.ok){ $("modelOut").innerHTML='<span class="ok">Подключено:</span> '+d.config.model+' · '+d.config.base_url;
-      $("curModel").textContent=d.config.model; $("curUrl").textContent=d.config.base_url; }
-    else $("modelOut").innerHTML='<span class="err">'+(d.detail||"Ошибка")+'</span>';
-  }catch(e){$("modelOut").innerHTML='<span class="err">Нет связи с сервером.</span>';}
-}
 async function readPage(){
   const url=$("r_url").value.trim(); if(!url)return;
   $("readOut").textContent="Открываю страницу...";
@@ -163,7 +178,7 @@ async function readPage(){
     $("readOut").textContent = r.ok ? d.answer : ("Ошибка: "+(d.detail||""));
   }catch(e){$("readOut").textContent="Не удалось открыть страницу.";}
 }
-if(KEY){ fetch(API+"/admin/model?key="+encodeURIComponent(KEY)).then(r=>r.ok?r.json().then(showPanel):null); }
+if(KEY){ fetch(API+"/admin/providers?key="+encodeURIComponent(KEY)).then(r=>r.ok?r.json().then(showPanel):null); }
 </script>
 </body>
 </html>

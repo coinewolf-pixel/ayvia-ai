@@ -250,8 +250,8 @@ async function send(){const inp=$("input");const text=inp.value.trim();if(!text&
 
 /* Задача → код → zip */
 async function codeTask(pre){
-  const task=(pre||$("input").value.trim())||prompt("Опиши, что нужно запрограммировать (приложение, скрипт, сайт, бот):");
-  if(!task)return;
+  const task=(pre||$("input").value.trim());
+  if(!task){$("input").placeholder="Напиши, что запрограммировать, и нажми ⮐";$("input").focus();return;}
   $("input").value="";grow($("input"));
   bubble("me","⚙️ Задача на код:\n"+task);
   const b=bubble("ai","");b.innerHTML='<span class="typing"><span></span><span></span><span></span></span> собираю проект…';
@@ -276,8 +276,8 @@ const GOLDBTN="display:inline-block;margin-top:12px;margin-right:10px;padding:10
 
 /* Картинка по описанию */
 async function imageGen(pre){
-  const desc=(pre||$("input").value.trim())||prompt("Что нарисовать? Опиши картинку:");
-  if(!desc)return;
+  const desc=(pre||$("input").value.trim());
+  if(!desc){$("input").placeholder="Опиши, что нарисовать, и нажми ⮐";$("input").focus();return;}
   $("input").value="";grow($("input"));
   bubble("me","🎨 "+desc);
   const b=bubble("ai","");b.innerHTML='<span class="typing"><span></span><span></span><span></span></span> рисую…';
@@ -297,8 +297,8 @@ async function imageGen(pre){
 
 /* Поиск в интернете */
 async function webSearch(pre){
-  const query=(pre||$("input").value.trim())||prompt("Что найти в интернете?");
-  if(!query)return;
+  const query=(pre||$("input").value.trim());
+  if(!query){$("input").placeholder="Напиши, что найти, и нажми ⮐";$("input").focus();return;}
   $("input").value="";grow($("input"));
   bubble("me","🔍 "+query);
   const b=bubble("ai","");b.innerHTML='<span class="typing"><span></span><span></span><span></span></span> ищу в сети…';
@@ -319,8 +319,8 @@ async function webSearch(pre){
 
 /* Презентация */
 async function slidesGen(pre){
-  const topic=(pre||$("input").value.trim())||prompt("Тема презентации:");
-  if(!topic)return;
+  const topic=(pre||$("input").value.trim());
+  if(!topic){$("input").placeholder="Напиши тему презентации и нажми ⮐";$("input").focus();return;}
   $("input").value="";grow($("input"));
   bubble("me","📊 Презентация: "+topic);
   const b=bubble("ai","");b.innerHTML='<span class="typing"><span></span><span></span><span></span></span> собираю слайды…';
@@ -367,9 +367,12 @@ function startVoice(){const SR=window.SpeechRecognition||window.webkitSpeechReco
   recog.onerror=()=>{micOn(false);recog=null};recog.onend=()=>{micOn(false);recog=null};recog.start()}
 function speak(t){try{if(!window.speechSynthesis)return;const u=new SpeechSynthesisUtterance(t);u.lang="ru-RU";speechSynthesis.cancel();speechSynthesis.speak(u)}catch(e){}}
 
-async function webAsk(){const url=prompt("Вставь ссылку, которую ИИ откроет:");if(!url)return;
-  const q=prompt("Что спросить по странице?","О чём эта страница?")||"О чём эта страница?";
-  bubble("me","🌐 "+url+"\n"+q);const b=bubble("ai","");b.innerHTML='<span class="typing"><span></span><span></span><span></span></span>';
+async function webAsk(){const t=$("input").value.trim();
+  const m=t.match(/https?:\/\/\S+/);
+  if(!m){$("input").placeholder="Вставь ссылку (и вопрос) и нажми ⮐";$("input").focus();return;}
+  const url=m[0];const q=t.replace(url,"").trim()||"О чём эта страница?";
+  $("input").value="";grow($("input"));
+  bubble("me","🌐 "+url+"\n"+q);const b=bubble("ai","");b.innerHTML=TYP;
   try{const r=await fetch(API+"/read",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({url,question:q})});
     const d=await r.json();b.textContent=r.ok?d.answer:("Ошибка: "+(d.detail||""))}catch(e){b.textContent="Не удалось открыть страницу."}}
 

@@ -19,7 +19,8 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-from ai_backend import chat, get_config, set_config
+from ai_backend import (chat, get_config, set_config, status as providers_status,
+                        set_provider, set_primary, VisionUnavailable)
 from laws import ask_constitution
 from reader import answer_from_url
 from coder import build_zip
@@ -95,10 +96,21 @@ class ModelIn(BaseModel):
     model: str | None = None
 
 
+def _has_image(messages: list[dict]) -> bool:
+    for m in messages:
+        c = m.get("content")
+        if isinstance(c, list) and any(isinstance(p, dict) and p.get("type") == "image_url" for p in c):
+            return True
+    return False
+
+
 @app.post("/chat")
 def chat_endpoint(body: ChatIn):
     try:
-        answer = chat(body.messages)
+        answer = chat(body.messages, vision=_has_image(body.messages))
+    except VisionUnavailable:
+        raise HTTPException(400, "Нет подключённой модели со зрением (vision). "
+                                 "Добавь ключ Gemini, Claude или OpenAI в админке — и фото заработает.")
     except Exception as e:
         raise HTTPException(502, f"ошибка модели: {e}")
     if body.served_by:
@@ -269,3 +281,30 @@ def admin_set_model(body: ModelIn):
     _admin(body.key)
     set_config(body.base_url or None, body.api_key or None, body.model or None)
     return {"ok": True, "config": get_config()}
+
+
+class ProviderIn(BaseModel):
+    key: str                      # админ-ключ
+    provider: str                 # local/openai/xai/gemini/anthropic/deepseek/openrouter/custom/elevenlabs/heygen
+    api_key: str | None = None
+    model: str | None = None
+    base_url: str | None = None
+    make_primary: bool = False
+
+
+@app.get("/admin/providers")
+def admin_get_providers(key: str = ""):
+    _admin(key)
+    return providers_status()
+
+
+@app.post("/admin/providers")
+def admin_set_providers(body: ProviderIn):
+    _admin(body.key)
+    try:
+        set_provider(body.provider, api_key=body.api_key, model=body.model, base_url=body.base_url)
+        if body.make_primary:
+            set_primary(body.provider)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True, "status": providers_status()}

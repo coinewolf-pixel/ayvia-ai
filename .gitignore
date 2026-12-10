@@ -5,3 +5,4 @@ __pycache__/
 ayvia_mini.pt
 data/*.txt
 !data/README.txt
+data/providers.json
