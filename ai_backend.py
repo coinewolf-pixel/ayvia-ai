@@ -131,6 +131,23 @@ def _client(p: str) -> OpenAI:
     return OpenAI(base_url=_base_for(p), api_key=_key_for(p) or "x")
 
 
+
+def _pick_local_text_model(messages: list[dict], explicit_model: str | None) -> str:
+    if explicit_model:
+        return explicit_model
+    last_text = ""
+    for m in reversed(messages):
+        if m.get("role") == "user" and isinstance(m.get("content"), str):
+            last_text = m["content"].lower()
+            break
+    coder_kw = ("код", "code", "сайт", "html", "css", "js", "javascript", "python", "react", "api", "верстк", "дизайн", "design", "скрипт", "ошибк", "bug", "sql", "fastapi")
+    reason_kw = ("подумай", "глубоко", "проанализируй", "анализ", "стратег", "архитектур", "логик", "математ", "сравни", "почему", "think", "reason", "atkroi", "открой")
+    if any(k in last_text for k in coder_kw):
+        return os.getenv("CODER_MODEL", "qwen2.5-coder:14b")
+    if any(k in last_text for k in reason_kw):
+        return os.getenv("REASONING_MODEL", "deepseek-r1:14b")
+    return os.getenv("OLLAMA_MODEL", _model_for("local"))
+
 def chat(messages: list[dict], model: str | None = None, max_tokens: int = 2000,
          temperature: float = 0.7, vision: bool = False) -> str:
     if vision:
@@ -146,11 +163,14 @@ def chat(messages: list[dict], model: str | None = None, max_tokens: int = 2000,
     else:
         p = _effective_primary()
         client = _client(p)
-        mdl = model or _model_for(p)
+        mdl = _pick_local_text_model(messages, model) if p == "local" else (model or _model_for(p))
     full = [{"role": "system", "content": """Ты — Ayvia AI, опытный Senior Full-Stack разработчик и UI/UX-дизайнер. Ты глубоко анализируешь сайты, скриншоты и код, пишешь чистый продакшн-код (Python, JS, React, HTML/CSS). Если пользователь пишет 'atkroi', 'открой' или скидывает ссылку — не ищи слово 'atkroi' в тексте, а сделай полный экспертный разбор сайта как разработчик и дизайнер (суть, структура, UX/UI, плюсы и советы по улучшению). """}, *messages]
     resp = client.chat.completions.create(
         model=mdl, messages=full, temperature=temperature, max_tokens=max_tokens)
-    return resp.choices[0].message.content or ""
+    ans = resp.choices[0].message.content or ""
+    import re as _re
+    ans = _re.sub(r"<think>.*?</think>\s*", "", ans, flags=_re.S)
+    return ans.strip()
 
 
 # ---------- админ ----------
@@ -215,7 +235,7 @@ def status() -> dict:
         "primary": _effective_primary(),
         "vision_provider": pick_vision(),
         "local_vision": _state.get("local_vision", ""),
-        "local_vision_models": ["moondream", "llava", "llama3.2-vision"],
+        "local_vision_models": ["qwen2.5vl:7b", "llava", "moondream", "llama3.2-vision"],
         "voice": _state.get("voice", "irina"),
         "voices": all_voices,
         "voices_ready": voices_ready,
