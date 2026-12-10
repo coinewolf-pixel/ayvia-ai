@@ -149,12 +149,36 @@ def _pick_local_text_model(messages: list[dict], explicit_model: str | None) -> 
         return os.getenv("REASONING_MODEL", "deepseek-r1:14b")
     return os.getenv("OLLAMA_MODEL", _model_for("local"))
 
+def _prepare_vision_messages(messages: list[dict]) -> list[dict]:
+    """Если пришла картинка без текста — подставляем нормальный промпт,
+    чтобы vision-модель не получала пустой контент и не падала с ошибкой."""
+    out = []
+    for m in messages:
+        content = m.get("content")
+        if isinstance(content, list):
+            has_image = any(isinstance(p, dict) and p.get("type") == "image_url" for p in content)
+            text = " ".join(
+                (p.get("text") or "").strip()
+                for p in content if isinstance(p, dict) and p.get("type") == "text"
+            ).strip()
+            if has_image and not text:
+                new_content = [{"type": "text",
+                                "text": "Опиши это изображение подробно на языке пользователя"}]
+                new_content += [p for p in content
+                                if isinstance(p, dict) and p.get("type") == "image_url"]
+                out.append({**m, "content": new_content})
+                continue
+        out.append(m)
+    return out
+
+
 def chat(messages: list[dict], model: str | None = None, max_tokens: int = 2000,
          temperature: float = 0.7, vision: bool = False) -> str:
     if vision:
         p = pick_vision()
         if not p:
             raise VisionUnavailable("нет подключённой модели со зрением")
+        messages = _prepare_vision_messages(messages)
         if p == "local_vision":
             client = OpenAI(base_url=PROVIDERS["local"]["base_url"], api_key=_key_for("local") or "ollama")
             mdl = model or _state.get("local_vision")
@@ -167,7 +191,9 @@ def chat(messages: list[dict], model: str | None = None, max_tokens: int = 2000,
         mdl = _pick_local_text_model(messages, model) if p == "local" else (model or _model_for(p))
     full = [{"role": "system", "content": """Ты — Ayvia AI. Отвечай СТРОГО на языке пользователя (русском, армянском или английском), никогда не используй тайский или китайский языки.  опытный Senior Full-Stack разработчик и UI/UX-дизайнер. Ты глубоко анализируешь сайты, скриншоты и код, пишешь чистый продакшн-код (Python, JS, React, HTML/CSS). Если пользователь пишет 'atkroi', 'открой' или скидывает ссылку — не ищи слово 'atkroi' в тексте, а сделай полный экспертный разбор сайта как разработчик и дизайнер (суть, структура, UX/UI, плюсы и советы по улучшению). """}, *messages]
     resp = client.chat.completions.create(
-        model=mdl, messages=full, temperature=min(temperature, 0.55), max_tokens=max_tokens, frequency_penalty=0.6, presence_penalty=0.4)
+        model=mdl, messages=full, temperature=min(temperature, 0.55), max_tokens=max_tokens,
+        frequency_penalty=0.6, presence_penalty=0.4,
+        timeout=120 if vision else 60)
     ans = resp.choices[0].message.content or ""
     import re as _re
     ans = _re.sub(r"<think>.*?</think>\s*", "", ans, flags=_re.S)
