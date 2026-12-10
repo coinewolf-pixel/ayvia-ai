@@ -1,68 +1,35 @@
 """
-Ayvia Reader — чтение сайтов и документов для ИИ.
-
-Позволяет Ayvia AI "прочитать" страницу (конституцию, закон, статью
-Википедии, любой сайт) или локальный .txt и ответить на вопрос по ней.
-Это называется RAG: находим нужные куски текста и передаём их модели как
-контекст — тогда она отвечает ПО ФАКТУ из источника, а не выдумывает.
-
-Пример:
-    from reader import answer_from_url
-    print(answer_from_url("https://ru.wikipedia.org/wiki/...", "Что это?"))
-Или из терминала:
-    python reader.py https://example.com "мой вопрос"
+Ayvia Reader — извлечение текста с веб-страниц (включая JS) и ответы по содержимому (RAG).
 """
 from __future__ import annotations
-import re
-import sys
 import html as _html
-import httpx
+import re
 
 from ai_backend import chat
+from browser import fetch_page_sync
 
 
-def fetch_text(url: str) -> str:
-    r = httpx.get(url, timeout=30, follow_redirects=True,
-                  headers={"User-Agent": "AyviaReader/1.0"})
-    r.raise_for_status()
-    return clean_html(r.text)
+def clean_html(raw_html: str) -> str:
+    txt = re.sub(r"<[^>]+>", " ", raw_html or "")
+    txt = _html.unescape(txt)
+    return re.sub(r"\s+", " ", txt).strip()
 
 
-def clean_html(raw: str) -> str:
-    raw = re.sub(r"(?is)<(script|style|noscript).*?</\1>", " ", raw)
-    raw = re.sub(r"(?s)<[^>]+>", " ", raw)
-    raw = _html.unescape(raw)
-    return re.sub(r"\s+", " ", raw).strip()
-
-
-def chunk(text: str, size: int = 1200) -> list[str]:
-    words = text.split()
-    return [" ".join(words[i:i + size]) for i in range(0, len(words), size)] or [""]
-
-
-def top_chunks(chunks: list[str], question: str, k: int = 3) -> list[str]:
-    qwords = set(re.findall(r"\w+", question.lower()))
-    def score(c: str) -> int:
-        return sum(1 for w in re.findall(r"\w+", c.lower()) if w in qwords)
-    return sorted(chunks, key=score, reverse=True)[:k]
+def fetch_text(url: str, wait_js: bool = True) -> str:
+    data = fetch_page_sync(url, wait_js=wait_js)
+    return f"Заголовок: {data['title']}\nURL: {data['url']}\n\n{data['text']}"
 
 
 def answer_from_text(text: str, question: str) -> str:
-    ctx = "\n\n".join(top_chunks(chunk(text), question))
+    snippet = (text or "")[:16000]
     prompt = (
-        "Ответь на вопрос, опираясь ТОЛЬКО на текст ниже. "
-        "Если ответа в тексте нет — честно скажи, что его нет.\n\n"
-        f"ТЕКСТ:\n{ctx}\n\nВОПРОС: {question}"
+        "Ответь на вопрос пользователя, опираясь ИСКЛЮЧИТЕЛЬНО на приведённый ниже текст. "
+        "Если ответа в тексте нет — честно скажи об этом.\n\n"
+        f"ВОПРОС: {question}\n\nТЕКСТ ДОКУМЕНТА:\n{snippet}"
     )
-    return chat([{"role": "user", "content": prompt}])
+    return chat([{"role": "user", "content": prompt}], max_tokens=1500, temperature=0.3)
 
 
-def answer_from_url(url: str, question: str) -> str:
-    return answer_from_text(fetch_text(url), question)
-
-
-if __name__ == "__main__":
-    if len(sys.argv) >= 3:
-        print(answer_from_url(sys.argv[1], " ".join(sys.argv[2:])))
-    else:
-        print("Использование: python reader.py <url> <вопрос>")
+def answer_from_url(url: str, question: str = "Кратко перескажи, о чём эта страница.") -> str:
+    text = fetch_text(url, wait_js=True)
+    return answer_from_text(text, question)
