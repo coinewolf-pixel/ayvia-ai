@@ -23,6 +23,8 @@ from ai_backend import chat, get_config, set_config
 from laws import ask_constitution
 from reader import answer_from_url
 from coder import build_zip
+from media import generate_image, make_slides
+from websearch import answer_web
 
 CHAIN_URL = os.getenv("AYVIA_CHAIN_URL", "http://localhost:8167")
 ADMIN_KEY = os.getenv("AYVIA_ADMIN_KEY", "")
@@ -41,9 +43,9 @@ def _admin(key: str):
 @app.get("/")
 def root():
     return {"service": "Ayvia AI", "status": "ok",
-            "endpoints": ["/chat", "/code_task", "/ask_law", "/read",
-                          "/balance/{id}", "/ledger", "/stats",
-                          "/admin/model", "/docs"]}
+            "endpoints": ["/chat", "/code_task", "/image", "/search",
+                          "/slides", "/ask_law", "/read", "/balance/{id}",
+                          "/ledger", "/stats", "/admin/model", "/docs"]}
 
 
 class ChatIn(BaseModel):
@@ -53,6 +55,21 @@ class ChatIn(BaseModel):
 
 class CodeIn(BaseModel):
     task: str
+    served_by: str | None = None
+
+
+class ImageIn(BaseModel):
+    prompt: str
+    served_by: str | None = None
+
+
+class SearchIn(BaseModel):
+    query: str
+    served_by: str | None = None
+
+
+class SlidesIn(BaseModel):
+    topic: str
     served_by: str | None = None
 
 
@@ -102,6 +119,49 @@ def code_task_endpoint(body: CodeIn):
                 "units": 2.0, "detail": "собрал проект (zip)"})
         except Exception:
             pass
+    return out
+
+
+def _credit(worker: str | None, wtype: str, units: float, detail: str):
+    if not worker:
+        return
+    try:
+        httpx.post(f"{CHAIN_URL}/work", timeout=10, json={
+            "worker_id": worker, "work_type": wtype, "units": units, "detail": detail})
+    except Exception:
+        pass
+
+
+@app.post("/image")
+def image_endpoint(body: ImageIn):
+    """Ayvia AI рисует картинку по описанию (бесплатно, без ключей)."""
+    try:
+        out = generate_image(body.prompt)
+    except Exception as e:
+        raise HTTPException(502, f"не удалось сгенерировать картинку: {e}")
+    _credit(body.served_by, "image", 1.0, "нарисовал картинку")
+    return out
+
+
+@app.post("/search")
+def search_endpoint(body: SearchIn):
+    """Ayvia AI ищет в интернете и отвечает со списком источников."""
+    try:
+        out = answer_web(body.query)
+    except Exception as e:
+        raise HTTPException(502, f"поиск не удался: {e}")
+    _credit(body.served_by, "search", 1.0, "поиск в интернете")
+    return out
+
+
+@app.post("/slides")
+def slides_endpoint(body: SlidesIn):
+    """Ayvia AI собирает презентацию (reveal.js HTML)."""
+    try:
+        out = make_slides(body.topic)
+    except Exception as e:
+        raise HTTPException(502, f"не удалось собрать презентацию: {e}")
+    _credit(body.served_by, "slides", 2.0, "сделал презентацию")
     return out
 
 
