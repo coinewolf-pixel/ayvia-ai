@@ -1,106 +1,135 @@
-(function(){
-  const API = location.origin.includes("8187") ? "" : "http://192.168.50.83:8187";
-  let polling = null;
-  let widget = null;
+/* Ayvia — виджет «Экран ИИ»: автономный веб-агент с живым экраном браузера.
+   Опрашивает /agent/screen и /agent/auto-status, управляет /agent/auto-run и /agent/auto-stop. */
+(function () {
+  let poll = null;
+  const el = (id) => document.getElementById(id);
 
-  function createWidget(){
-    if(document.getElementById("ayvia-agent-widget")) return;
+  function build() {
+    if (el("ayvia-screen-btn")) return;
+
     const btn = document.createElement("button");
-    btn.id = "ayvia-agent-btn";
+    btn.id = "ayvia-screen-btn";
     btn.textContent = "🖥️ Экран ИИ";
-    btn.style.cssText = "position:fixed;bottom:20px;right:20px;z-index:9999;padding:10px 14px;background:#f5c84b;color:#111;border:none;border-radius:8px;cursor:pointer;font-weight:600;";
+    btn.style.cssText =
+      "position:fixed;bottom:20px;right:20px;z-index:99999;padding:10px 14px;background:#f5c84b;color:#111;border:none;border-radius:10px;cursor:pointer;font-family:system-ui,sans-serif;font-weight:700;box-shadow:0 4px 14px rgba(0,0,0,.4);";
     document.body.appendChild(btn);
 
-    widget = document.createElement("div");
-    widget.id = "ayvia-agent-widget";
-    widget.style.cssText = "position:fixed;bottom:70px;right:20px;width:440px;max-height:75vh;background:#1a1a1a;border:1px solid #333;border-radius:12px;z-index:9998;display:none;flex-direction:column;overflow:hidden;box-shadow:0 8px 32px rgba(0,0,0,.5);";
-    widget.innerHTML = `
-      <div style="padding:10px 14px;background:#222;display:flex;justify-content:space-between;align-items:center;">
-        <strong>🖥️ Экран ИИ</strong>
-        <button id="ayvia-agent-close" style="background:none;border:none;color:#fff;font-size:18px;cursor:pointer;">×</button>
+    const panel = document.createElement("div");
+    panel.id = "ayvia-screen-panel";
+    panel.style.cssText =
+      "position:fixed;bottom:70px;right:20px;width:460px;max-width:94vw;max-height:84vh;background:#141720;border:1px solid #2d3344;border-radius:14px;z-index:99999;box-shadow:0 12px 32px rgba(0,0,0,.65);overflow:hidden;font-family:system-ui,sans-serif;color:#e5e7eb;flex-direction:column;";
+    panel.style.display = "none";
+    panel.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;background:#1b1f2b;border-bottom:1px solid #2d3344;">
+        <span style="font-size:13px;font-weight:700;color:#f5c84b;white-space:nowrap;">🖥️ Экран ИИ</span>
+        <span id="ayvia-a-status" style="font-size:11px;color:#9ca3af;max-width:230px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Ожидание</span>
       </div>
-      <div style="padding:10px;">
-        <input id="ayvia-agent-goal" placeholder="Задача: например «Зайди на YouTube и найди обзоры RTX 5090»" style="width:100%;padding:8px;background:#111;color:#fff;border:1px solid #444;border-radius:6px;" />
-        <div style="margin-top:8px;display:flex;gap:8px;">
-          <button id="ayvia-agent-run" style="flex:1;padding:8px;background:#f5c84b;color:#111;border:none;border-radius:6px;cursor:pointer;">Запустить агента</button>
-          <button id="ayvia-agent-stop" style="padding:8px 12px;background:#c44;color:#fff;border:none;border-radius:6px;cursor:pointer;">Стоп</button>
-        </div>
+      <div style="padding:10px;display:flex;gap:6px;background:#161923;border-bottom:1px solid #252a38;">
+        <input id="ayvia-a-goal" type="text" placeholder="Задача: напр. «Зайди на YouTube, найди обзоры RTX 5090 и выпиши цены»" style="flex:1;background:#0f1118;border:1px solid #2d3344;border-radius:8px;padding:7px 10px;color:#fff;font-size:12px;outline:none;" />
+        <button id="ayvia-a-run" style="background:#f5c84b;color:#111;border:none;border-radius:8px;padding:7px 12px;font-size:12px;font-weight:700;cursor:pointer;">Запустить</button>
+        <button id="ayvia-a-stop" style="background:#c0453f;color:#fff;border:none;border-radius:8px;padding:7px 10px;font-size:12px;font-weight:700;cursor:pointer;">Стоп</button>
       </div>
-      <img id="ayvia-agent-img" style="width:100%;max-height:260px;object-fit:contain;background:#000;" />
-      <div id="ayvia-agent-status" style="padding:8px 14px;font-size:13px;color:#aaa;">Ожидание...</div>
-      <div id="ayvia-agent-logs" style="padding:8px 14px;font-size:12px;max-height:120px;overflow:auto;border-top:1px solid #333;color:#ccc;"></div>
-      <div id="ayvia-agent-summary" style="padding:8px 14px;font-size:13px;max-height:140px;overflow:auto;border-top:1px solid #333;"></div>
+      <div style="padding:8px;text-align:center;background:#0b0d13;min-height:200px;display:flex;align-items:center;justify-content:center;">
+        <img id="ayvia-a-img" src="" alt="Экран агента" style="max-width:100%;max-height:300px;border-radius:8px;display:none;" />
+        <div id="ayvia-a-empty" style="font-size:12px;color:#6b7280;padding:0 10px;">Впишите задачу и нажмите «Запустить» — агент сам пройдёт шаги в браузере, а здесь будет видно его экран и мысли.</div>
+      </div>
+      <div id="ayvia-a-logs" style="padding:8px 12px;font-size:11px;color:#cbd5e1;max-height:150px;overflow-y:auto;background:#141720;border-top:1px solid #252a38;"></div>
+      <div id="ayvia-a-final" style="padding:8px 12px;font-size:12px;color:#34d399;background:#121820;border-top:1px solid #252a38;display:none;"></div>
     `;
-    document.body.appendChild(widget);
+    document.body.appendChild(panel);
 
     btn.onclick = () => {
-      widget.style.display = widget.style.display === "none" ? "flex" : "none";
-      if(widget.style.display === "flex") startPolling();
+      const open = panel.style.display === "none";
+      panel.style.display = open ? "flex" : "none";
+      if (open) startPoll();
     };
-    document.getElementById("ayvia-agent-close").onclick = () => {
-      widget.style.display = "none";
-      stopPolling();
-    };
-    document.getElementById("ayvia-agent-run").onclick = runAgent;
-    document.getElementById("ayvia-agent-stop").onclick = stopAgent;
+    el("ayvia-a-run").onclick = run;
+    el("ayvia-a-stop").onclick = stop;
+    el("ayvia-a-goal").addEventListener("keydown", (e) => { if (e.key === "Enter") run(); });
   }
 
-  function startPolling(){
-    stopPolling();
-    polling = setInterval(async () => {
-      try{
-        const [scr, st] = await Promise.all([
-          fetch(API + "/agent/screen").then(r=>r.json()),
-          fetch(API + "/agent/auto-status").then(r=>r.json())
-        ]);
-        if(scr.ok && scr.image_b64){
-          document.getElementById("ayvia-agent-img").src = "data:" + scr.mime + ";base64," + scr.image_b64;
-        }
-        document.getElementById("ayvia-agent-status").textContent =
-          st.running ? `Шаг ${st.step}/${st.max_steps}` : (ст.final_answer ? "Готово" : "Ожидание");
-        document.getElementById("ayvia-agent-logs").innerHTML = (st.logs || []).map(l=>"<div>"+l+"</div>").join("");
-        if(st.final_answer){
-          document.getElementById("ayvia-agent-summary").textContent = st.final_answer;
-        }
-      }catch(e){}
-    }, 1000);
+  function setStatus(t, c) {
+    const s = el("ayvia-a-status");
+    if (!s) return;
+    t = t || "";
+    s.title = t;
+    s.textContent = t.length > 70 ? t.slice(0, 70) + "…" : t;
+    s.style.color = c || "#9ca3af";
   }
 
-  function stopPolling(){
-    if(polling){ clearInterval(polling); polling = null; }
+  function escapeHtml(s) {
+    return (s || "").replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
   }
 
-  async function runAgent(){
-    const goal = document.getElementById("ayvia-agent-goal").value.trim();
-    if(!goal) return;
-    startPolling();
-    document.getElementById("ayvia-agent-status").textContent = "Запуск...";
-    try{
-      await fetch(API + "/agent/auto-run", {
+  async function run() {
+    const goal = el("ayvia-a-goal").value.trim();
+    if (!goal) return;
+    el("ayvia-a-final").style.display = "none";
+    el("ayvia-a-logs").innerHTML = "<div>⏳ Запускаю агента…</div>";
+    setStatus("Запуск…", "#f5c84b");
+    try {
+      const r = await fetch("/agent/auto-run", {
         method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({goal, max_steps: 10})
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ goal }),
       });
-    }catch(e){
-      document.getElementById("ayvia-agent-status").textContent = "Ошибка запуска";
+      const d = await r.json();
+      if (!d.ok) { setStatus(d.error || "Не удалось запустить", "#f87171"); return; }
+      startPoll();
+    } catch (e) {
+      setStatus("Ошибка сети", "#f87171");
     }
   }
 
-  async function stopAgent(){
-    try{ await fetch(API + "/agent/auto-stop", {method:"POST"}); }catch(e){}
-    document.getElementById("ayvia-agent-status").textContent = "Остановка...";
+  async function stop() {
+    try {
+      await fetch("/agent/auto-stop", { method: "POST" });
+      setStatus("Останавливаю…", "#f5c84b");
+    } catch (e) {}
   }
 
-  window.ayviaAgentBrowse = async function(cmd){
-    createWidget();
-    widget.style.display = "flex";
-    document.getElementById("ayvia-agent-goal").value = cmd;
-    runAgent();
-  };
-
-  if(document.readyState === "loading"){
-    document.addEventListener("DOMContentLoaded", createWidget);
-  } else {
-    createWidget();
+  function startPoll() {
+    if (poll) return;
+    poll = setInterval(tick, 1000);
+    tick();
   }
+
+  async function tick() {
+    // живой экран браузера агента
+    try {
+      const rs = await fetch("/agent/screen");
+      const ds = await rs.json();
+      if (ds.ok && ds.image_b64) {
+        const img = el("ayvia-a-img");
+        img.src = "data:" + (ds.mime || "image/jpeg") + ";base64," + ds.image_b64;
+        img.style.display = "block";
+        el("ayvia-a-empty").style.display = "none";
+      }
+    } catch (e) {}
+
+    // мысли агента, шаги и финальный ответ
+    try {
+      const r = await fetch("/agent/auto-status");
+      const d = await r.json();
+      const logs = el("ayvia-a-logs");
+      logs.innerHTML = (d.logs || []).map((x) => "<div>• " + escapeHtml(x) + "</div>").join("");
+      logs.scrollTop = logs.scrollHeight;
+      if (d.running) {
+        setStatus("Шаг " + d.step + " / " + d.max_steps, "#f5c84b");
+      } else {
+        if (d.final_answer) {
+          setStatus("Готово", "#34d399");
+          const f = el("ayvia-a-final");
+          f.textContent = "✅ " + d.final_answer;
+          f.style.display = "block";
+        } else {
+          setStatus("Ожидание", "#9ca3af");
+        }
+        if (poll) { clearInterval(poll); poll = null; }
+      }
+    } catch (e) {}
+  }
+
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", build);
+  else build();
 })();
