@@ -11,7 +11,7 @@ _STATE_PATH = os.path.join(_DIR, "data", "providers.json")
 _lock = threading.Lock()
 
 SYSTEM_PROMPT = (
-    "Ты — Ayvia AI, дружелюбный и честный помощник. Отвечай понятно. "
+    "Ты — Ayvia AI. Отвечай СТРОГО на языке пользователя (русском, армянском или английском), никогда не используй тайский или китайский языки.  дружелюбный и честный помощник. Отвечай понятно. "
     "Если чего-то не знаешь — так и скажи, не выдумывай."
 )
 
@@ -164,9 +164,9 @@ def chat(messages: list[dict], model: str | None = None, max_tokens: int = 2000,
         p = _effective_primary()
         client = _client(p)
         mdl = _pick_local_text_model(messages, model) if p == "local" else (model or _model_for(p))
-    full = [{"role": "system", "content": """Ты — Ayvia AI, опытный Senior Full-Stack разработчик и UI/UX-дизайнер. Ты глубоко анализируешь сайты, скриншоты и код, пишешь чистый продакшн-код (Python, JS, React, HTML/CSS). Если пользователь пишет 'atkroi', 'открой' или скидывает ссылку — не ищи слово 'atkroi' в тексте, а сделай полный экспертный разбор сайта как разработчик и дизайнер (суть, структура, UX/UI, плюсы и советы по улучшению). """}, *messages]
+    full = [{"role": "system", "content": """Ты — Ayvia AI. Отвечай СТРОГО на языке пользователя (русском, армянском или английском), никогда не используй тайский или китайский языки.  опытный Senior Full-Stack разработчик и UI/UX-дизайнер. Ты глубоко анализируешь сайты, скриншоты и код, пишешь чистый продакшн-код (Python, JS, React, HTML/CSS). Если пользователь пишет 'atkroi', 'открой' или скидывает ссылку — не ищи слово 'atkroi' в тексте, а сделай полный экспертный разбор сайта как разработчик и дизайнер (суть, структура, UX/UI, плюсы и советы по улучшению). """}, *messages]
     resp = client.chat.completions.create(
-        model=mdl, messages=full, temperature=temperature, max_tokens=max_tokens)
+        model=mdl, messages=full, temperature=min(temperature, 0.55), max_tokens=max_tokens, frequency_penalty=0.6, presence_penalty=0.4)
     ans = resp.choices[0].message.content or ""
     import re as _re
     ans = _re.sub(r"<think>.*?</think>\s*", "", ans, flags=_re.S)
