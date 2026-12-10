@@ -1,0 +1,15 @@
+[Unit]
+Description=Ayvia auto-update (sync from GitHub and redeploy)
+After=network-online.target ayvia-ai.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ayvia
+WorkingDirectory=/home/ayvia/ayvia-ai
+ExecStart=/usr/bin/env bash /home/ayvia/ayvia-ai/autoupdate.sh
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

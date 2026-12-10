@@ -15,14 +15,20 @@ pkill -f "uvicorn server:app" 2>/dev/null || true
 pkill -f "uvicorn chain:app" 2>/dev/null || true
 sleep 2
 
-echo "[3/4] ставлю и включаю сервисы…"
-cp "$DIR/deploy/ayvia-ai.service" "$DIR/deploy/ayvia-chain.service" /etc/systemd/system/
-systemctl daemon-reload
-systemctl enable --now ayvia-chain ayvia-ai
+echo "[3/5] ставлю sudoers (перезапуск без пароля для авто-апдейта)…"
+install -m 0440 "$DIR/deploy/ayvia-sudoers" /etc/sudoers.d/ayvia
+visudo -cf /etc/sudoers.d/ayvia >/dev/null && echo "  sudoers OK" || { echo "  ОШИБКА sudoers — удаляю"; rm -f /etc/sudoers.d/ayvia; }
 
-echo "[4/4] проверка…"
+echo "[4/5] ставлю и включаю сервисы (ИИ, чейн, авто-апдейт)…"
+cp "$DIR/deploy/ayvia-ai.service" "$DIR/deploy/ayvia-chain.service" \
+   "$DIR/deploy/ayvia-autoupdate.service" /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now ayvia-chain ayvia-ai ayvia-autoupdate
+
+echo "[5/5] проверка…"
 sleep 4
 curl -s -o /dev/null -w "ayvia-chain :8167 -> HTTP %{http_code}\n" localhost:8167/ || true
 curl -s -o /dev/null -w "ayvia-ai   :8187 -> HTTP %{http_code}\n" localhost:8187/ || true
-echo "Готово. Теперь Ayvia стартует при загрузке сервера и сам перезапускается при сбое."
+systemctl is-active ayvia-autoupdate | sed 's/^/autoupdate -> /'
+echo "Готово. Ayvia стартует при загрузке, сам перезапускается при сбое и сам подтягивает обновления из GitHub."
 echo "Управление:  sudo systemctl restart ayvia-ai   |   sudo systemctl status ayvia-ai   |   journalctl -u ayvia-ai -n 50"

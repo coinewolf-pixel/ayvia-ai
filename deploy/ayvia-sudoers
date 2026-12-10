@@ -1,0 +1,4 @@
+# Разрешает пользователю ayvia перезапускать сервисы Ayvia без пароля,
+# чтобы авто-апдейт (update.sh → sudo -n systemctl restart) работал сам.
+# Ставится в /etc/sudoers.d/ayvia (см. deploy/install-services.sh).
+ayvia ALL=(root) NOPASSWD: /usr/bin/systemctl restart ayvia-ai, /usr/bin/systemctl restart ayvia-chain, /usr/bin/systemctl restart ayvia-chain ayvia-ai, /usr/bin/systemctl restart ayvia-ai ayvia-chain
