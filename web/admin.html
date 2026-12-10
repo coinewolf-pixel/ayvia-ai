@@ -124,6 +124,12 @@ function renderProviders(st){
   const box="border:1px solid #333;border-radius:12px;padding:14px;margin:10px 0";
   const tag="display:inline-block;font-size:12px;padding:2px 8px;border-radius:20px;background:#2a2a2a;margin-left:6px";
   let html="";
+  // бесплатное зрение без ключа (локальная модель в Ollama)
+  html+='<div style="'+box+'"><b>👁️ Бесплатное зрение (без ключа)</b>'
+    +'<p class="muted" style="margin:6px 0">Локальная модель в Ollama на твоём сервере. Сначала выполни на сервере: <b>ollama pull moondream</b> (лёгкая) или <b>ollama pull llava</b> (точнее).</p>'
+    +'<label>Локальная модель зрения</label><select id="lvSel" style="width:100%;padding:8px;border-radius:8px;background:#111;color:#eee;border:1px solid #333"><option value="">— выкл —</option>';
+  (st.local_vision_models||[]).forEach(m=>{html+='<option value="'+m+'"'+(m===st.local_vision?' selected':'')+'>'+m+'</option>';});
+  html+='</select><div style="margin-top:10px"><button class="btn" onclick="saveLocalVision()">Сохранить</button></div></div>';
   st.providers.forEach(p=>{
     html+='<div style="'+box+'"><div style="margin-bottom:8px"><b>'+esc(p.label)+'</b>'
       +(p.vision?'<span style="'+tag+'">зрение</span>':'')
@@ -153,6 +159,12 @@ function renderProviders(st){
   if(!(st.voices_ready||[]).length)html+='<p class="muted" style="margin-top:8px">Голоса Piper ещё не установлены. На сервере выполни <b>bash setup_voice.sh</b>. Пока озвучивает голос Google (gTTS).</p>';
   html+='<div style="margin-top:10px"><button class="btn" onclick="saveVoice()">Сохранить голос</button></div></div>';
   $("provList").innerHTML=html;
+}
+async function saveLocalVision(){
+  const m=$("lvSel").value;
+  try{const r=await fetch(API+"/admin/vision_local",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({key:KEY,model:m})});
+    const d=await r.json(); if(r.ok){renderProviders(d.status);alert(m?("Бесплатное зрение: "+m):"Локальное зрение выключено");} else alert(d.detail||"Ошибка");
+  }catch(e){alert("Нет связи с сервером");}
 }
 async function saveVoice(){
   const v=$("voiceSel").value;

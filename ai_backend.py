@@ -54,7 +54,8 @@ _ENV_KEYS = {"openai": "OPENAI_API_KEY", "xai": "XAI_API_KEY", "gemini": "GEMINI
              "anthropic": "ANTHROPIC_API_KEY", "deepseek": "DEEPSEEK_API_KEY",
              "openrouter": "OPENROUTER_API_KEY"}
 
-_state = {"primary": "local", "providers": {}, "media": {}, "voice": "irina"}
+_state = {"primary": "local", "providers": {}, "media": {}, "voice": "irina",
+          "local_vision": ""}
 # CONFIG зеркалит основного провайдера — им пользуются coder/media/router напрямую.
 CONFIG = {"base_url": PROVIDERS["local"]["base_url"], "api_key": "ollama",
           "model": PROVIDERS["local"]["model"]}
@@ -75,6 +76,7 @@ def _load():
     _state.setdefault("providers", {})
     _state.setdefault("media", {})
     _state.setdefault("voice", "irina")
+    _state.setdefault("local_vision", "")
     _sync_config()
 
 
@@ -124,12 +126,15 @@ def _sync_config():
 
 
 def pick_vision() -> str | None:
-    """Первая подключённая модель со зрением (облачные — приоритетнее)."""
+    """Модель со зрением: облачная (по ключу) → локальная (бесплатно, без ключа)."""
     for p in ("gemini", "anthropic", "openai", "xai", "openrouter"):
         if configured(p):
             return p
-    # локальная модель со зрением (llava и т.п.)
-    if any(x in _model_for("local").lower() for x in ("llava", "vision", "bakllava", "qwen2-vl", "qwen2.5-vl")):
+    # отдельная локальная модель зрения (llava/moondream и т.п.) — бесплатно, без ключа
+    if _state.get("local_vision"):
+        return "local_vision"
+    # или если сама основная локальная модель со зрением
+    if any(x in _model_for("local").lower() for x in ("llava", "vision", "bakllava", "qwen2-vl", "qwen2.5-vl", "moondream")):
         return "local"
     return None
 
@@ -144,13 +149,19 @@ def chat(messages: list[dict], model: str | None = None, max_tokens: int = 2000,
         p = pick_vision()
         if not p:
             raise VisionUnavailable("нет подключённой модели со зрением")
+        if p == "local_vision":
+            client = OpenAI(base_url=PROVIDERS["local"]["base_url"], api_key=_key_for("local") or "ollama")
+            mdl = model or _state.get("local_vision")
+        else:
+            client = _client(p)
+            mdl = model or _model_for(p)
     else:
         p = _effective_primary()
-    client = _client(p)
+        client = _client(p)
+        mdl = model or _model_for(p)
     full = [{"role": "system", "content": SYSTEM_PROMPT}, *messages]
     resp = client.chat.completions.create(
-        model=model or _model_for(p), messages=full,
-        temperature=temperature, max_tokens=max_tokens)
+        model=mdl, messages=full, temperature=temperature, max_tokens=max_tokens)
     return resp.choices[0].message.content or ""
 
 
@@ -185,6 +196,16 @@ def set_primary(provider: str):
         _sync_config()
 
 
+def get_local_vision() -> str:
+    return _state.get("local_vision", "")
+
+
+def set_local_vision(model: str):
+    with _lock:
+        _state["local_vision"] = (model or "").strip()
+        _save()
+
+
 def get_voice() -> str:
     return _state.get("voice", "irina")
 
@@ -205,6 +226,8 @@ def status() -> dict:
     return {
         "primary": _effective_primary(),
         "vision_provider": pick_vision(),
+        "local_vision": _state.get("local_vision", ""),
+        "local_vision_models": ["moondream", "llava", "llama3.2-vision"],
         "voice": _state.get("voice", "irina"),
         "voices": all_voices,
         "voices_ready": voices_ready,

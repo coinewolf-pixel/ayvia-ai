@@ -78,12 +78,40 @@ def generate_image(prompt: str, enhance: bool = True) -> dict:
 
 # ---------- ПРЕЗЕНТАЦИИ ----------
 SLIDES_SYSTEM = (
-    "Ты делаешь презентации. По теме пользователя верни СТРОГО один JSON-объект "
-    "без markdown и текста вокруг:\n"
-    '{"title":"Заголовок","subtitle":"подзаголовок",'
-    '"slides":[{"title":"Заголовок слайда","bullets":["пункт","пункт"]}]}\n'
-    "Сделай 6-10 содержательных слайдов, по 3-5 коротких пунктов. Язык — как у пользователя."
+    "Ты делаешь презентации. Формат ответа СТРОГО такой, без markdown и без лишнего текста:\n"
+    "TITLE: заголовок презентации\n"
+    "SUBTITLE: короткий подзаголовок\n"
+    "---SLIDE: Заголовок слайда 1---\n"
+    "- короткий пункт\n"
+    "- короткий пункт\n"
+    "---SLIDE: Заголовок слайда 2---\n"
+    "- короткий пункт\n"
+    "Сделай 6-10 слайдов, по 3-5 пунктов. Язык — как у пользователя."
 )
+
+
+def _parse_slides(raw: str) -> dict:
+    title, subtitle = "Презентация", ""
+    m = re.search(r"(?mi)^\s*TITLE:\s*(.+?)\s*$", raw)
+    if m:
+        title = m.group(1).strip()
+    m = re.search(r"(?mi)^\s*SUBTITLE:\s*(.+?)\s*$", raw)
+    if m:
+        subtitle = m.group(1).strip()
+    parts = re.split(r"(?m)^\s*-{2,}\s*SLIDE:\s*(.+?)\s*-{2,}\s*$", raw)
+    slides = []
+    for i in range(1, len(parts) - 1, 2):
+        st = parts[i].strip()
+        bullets = []
+        for ln in parts[i + 1].splitlines():
+            ln = ln.strip()
+            if not ln or re.match(r"(?i)^(title|subtitle):", ln):
+                continue
+            bullets.append(re.sub(r"^[-*•]\s*", "", ln).strip())
+        bullets = [b for b in bullets if b][:6]
+        if st:
+            slides.append({"title": st, "bullets": bullets})
+    return {"title": title, "subtitle": subtitle, "slides": slides}
 
 
 def _extract_json(text: str) -> dict:
@@ -138,14 +166,23 @@ def _render_reveal(data: dict) -> str:
 def make_slides(topic: str) -> dict:
     raw = chat([{"role": "system", "content": SLIDES_SYSTEM},
                 {"role": "user", "content": topic}], max_tokens=2500, temperature=0.5)
-    try:
-        data = _extract_json(raw)
-        if not data.get("slides"):
-            raise ValueError("нет слайдов")
-    except Exception:
-        # запасной путь: один слайд с текстом
-        data = {"title": topic[:60], "subtitle": "", "slides": [
-            {"title": "Содержание", "bullets": [raw[:400]]}]}
+    # 1) основной формат — маркеры ---SLIDE---
+    data = _parse_slides(raw)
+    # 2) запас — вдруг пришёл JSON
+    if not data.get("slides"):
+        try:
+            d = _extract_json(raw)
+            if d.get("slides"):
+                data = d
+        except Exception:
+            pass
+    # 3) совсем не разобралось — делаем слайды из обычного текста (без сырого JSON)
+    if not data.get("slides"):
+        clean = re.sub(r"[{}\[\]\"]", " ", raw)
+        chunks = [c.strip() for c in re.split(r"(?<=[.!?])\s+|\n+", clean) if len(c.strip()) > 3][:12]
+        data = {"title": topic[:60], "subtitle": "",
+                "slides": [{"title": f"Пункт {i+1}", "bullets": [c]} for i, c in enumerate(chunks)] or
+                          [{"title": "Содержание", "bullets": [clean[:300]]}]}
     htm = _render_reveal(data)
     name = re.sub(r"[^a-zA-Z0-9._-]", "-", (data.get("title") or "slides"))[:40] or "slides"
     return {"title": data.get("title") or topic,

@@ -361,7 +361,7 @@ function showSearch(b,d){b.innerHTML="";
   if((d.sources||[]).length){const src=document.createElement("div");src.style.cssText="margin-top:12px;font-size:14px;opacity:.9";
     src.innerHTML="<b>Источники:</b><br>"+d.sources.map(s=>'🔗 <a href="'+esc(s.url)+'" target="_blank" rel="noopener" style="color:#f5c84b">'+esc(s.title||s.url)+'</a>').join("<br>");b.appendChild(src);}
   b.scrollIntoView({block:"end"});}
-function showSlides(b,d){const htmlStr=atob(d.html_b64);const blob=new Blob([htmlStr],{type:"text/html"});const bu=URL.createObjectURL(blob);
+function showSlides(b,d){const bytes=Uint8Array.from(atob(d.html_b64),c=>c.charCodeAt(0));const blob=new Blob([bytes],{type:"text/html;charset=utf-8"});const bu=URL.createObjectURL(blob);
   b.innerHTML="";const note=document.createElement("div");note.textContent="Готово: «"+(d.title||"")+"» — "+(d.count||0)+" слайдов.";b.appendChild(note);
   const open=document.createElement("a");open.href=bu;open.target="_blank";open.rel="noopener";open.textContent="▶ Открыть";open.style.cssText=GOLDBTN;b.appendChild(open);
   const dl=document.createElement("a");dl.href=bu;dl.download=d.file_name||"presentation.html";dl.textContent="⬇ Скачать";dl.style.cssText=GOLDBTN;b.appendChild(dl);b.scrollIntoView({block:"end"});}

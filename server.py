@@ -21,7 +21,7 @@ from pydantic import BaseModel
 
 from ai_backend import (chat, get_config, set_config, status as providers_status,
                         set_provider, set_primary, VisionUnavailable,
-                        get_voice, set_voice)
+                        get_voice, set_voice, set_local_vision)
 from laws import ask_constitution
 from reader import answer_from_url
 from coder import build_zip
@@ -124,8 +124,9 @@ def chat_endpoint(body: ChatIn):
     try:
         answer = chat(body.messages, vision=_has_image(body.messages))
     except VisionUnavailable:
-        raise HTTPException(400, "Нет подключённой модели со зрением (vision). "
-                                 "Добавь ключ Gemini, Claude или OpenAI в админке — и фото заработает.")
+        raise HTTPException(400, "Нет модели со зрением. Бесплатно и без ключа: на сервере "
+                                 "выполни «ollama pull moondream» и выбери её в админке. "
+                                 "Или добавь ключ Gemini/Claude/OpenAI.")
     except Exception as e:
         raise HTTPException(502, f"ошибка модели: {e}")
     if body.served_by:
@@ -193,8 +194,9 @@ def edit_endpoint(body: EditIn):
         from media import edit_image
         out = edit_image(body.image, body.instruction)
     except VisionUnavailable:
-        raise HTTPException(400, "Чтобы менять фото, нужна модель со зрением — "
-                                 "добавь ключ Gemini, Claude или OpenAI в админке.")
+        raise HTTPException(400, "Чтобы менять фото, нужна модель со зрением. Бесплатно: "
+                                 "«ollama pull moondream» и выбери её в админке. "
+                                 "Или ключ Gemini/Claude/OpenAI.")
     except Exception as e:
         raise HTTPException(502, f"не удалось изменить картинку: {e}")
     out["type"] = "image"
@@ -343,6 +345,18 @@ class ProviderIn(BaseModel):
 class VoiceIn(BaseModel):
     key: str
     voice: str
+
+
+class LocalVisionIn(BaseModel):
+    key: str
+    model: str
+
+
+@app.post("/admin/vision_local")
+def admin_set_local_vision(body: LocalVisionIn):
+    _admin(body.key)
+    set_local_vision(body.model)
+    return {"ok": True, "status": providers_status()}
 
 
 @app.post("/admin/voice")
