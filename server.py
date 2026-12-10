@@ -17,7 +17,7 @@ from pydantic import BaseModel
 from ai_backend import (
     chat, get_config, set_config, status as providers_status,
     set_provider, set_primary, VisionUnavailable,
-    get_voice, set_voice, set_local_vision,
+    get_voice, set_voice, set_local_vision, set_image_engine,
 )
 from laws import ask_constitution
 from reader import answer_from_url
@@ -483,6 +483,18 @@ def admin_set_local_vision(body: LocalVisionIn):
 def admin_set_voice(body: VoiceIn):
     _admin(body.key)
     set_voice(body.voice)
+    return {"ok": True, "status": providers_status()}
+
+
+class ImageEngineIn(BaseModel):
+    key: str
+    engine: str
+
+
+@app.post("/admin/image_engine")
+def admin_set_image_engine(body: ImageEngineIn):
+    _admin(body.key)
+    set_image_engine(body.engine)
     return {"ok": True, "status": providers_status()}
 
 

@@ -58,6 +58,17 @@ def edit_image(image_url: str, instruction: str) -> dict:
 def generate_image(prompt: str, enhance: bool = True) -> dict:
     clean_p = _clean_prompt_flags(prompt)
     eng = _clean_prompt_flags(_enhance_prompt(clean_p)) if enhance else clean_p
+    # локальный ComfyUI (без вотермарки), если выбран в админке — иначе откат ниже
+    try:
+        from ai_backend import get_image_engine
+        if get_image_engine() == "comfyui":
+            import comfy
+            if comfy.available():
+                _c = comfy.generate(eng)
+                if _c and _c.get("image_b64"):
+                    return {"prompt": prompt, "enhanced": eng, **_c}
+    except Exception:
+        pass
     fal_key = os.getenv("FAL_KEY", "").strip()
     if fal_key:
         try:

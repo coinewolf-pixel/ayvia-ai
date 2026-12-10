@@ -158,12 +158,26 @@ function renderProviders(st){
   html+='</select>';
   if(!(st.voices_ready||[]).length)html+='<p class="muted" style="margin-top:8px">Голоса Piper ещё не установлены. На сервере выполни <b>bash setup_voice.sh</b>. Пока озвучивает голос Google (gTTS).</p>';
   html+='<div style="margin-top:10px"><button class="btn" onclick="saveVoice()">Сохранить голос</button></div></div>';
+  // движок картинок
+  html+='<h3 class="muted" style="margin-top:16px">🎨 Движок картинок</h3><div style="'+box+'">';
+  html+='<label>Чем рисовать</label><select id="imgEng" style="width:100%;padding:8px;border-radius:8px;background:#111;color:#eee;border:1px solid #333">';
+  const ie=st.image_engine||"pollinations";
+  html+='<option value="pollinations"'+(ie==="pollinations"?" selected":"")+'>Pollinations — быстро (секунды), без ключа</option>';
+  html+='<option value="comfyui"'+(ie==="comfyui"?" selected":"")+'>ComfyUI — локально, без вотермарки (медленно на CPU)</option>';
+  html+='</select><p class="muted" style="margin-top:8px">ComfyUI на CPU без видеокарты рисует минуты. Если он не ответит — автооткат на Pollinations.</p>';
+  html+='<div style="margin-top:10px"><button class="btn" onclick="saveImgEngine()">Сохранить</button></div></div>';
   $("provList").innerHTML=html;
 }
 async function saveLocalVision(){
   const m=$("lvSel").value;
   try{const r=await fetch(API+"/admin/vision_local",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({key:KEY,model:m})});
     const d=await r.json(); if(r.ok){renderProviders(d.status);alert(m?("Бесплатное зрение: "+m):"Локальное зрение выключено");} else alert(d.detail||"Ошибка");
+  }catch(e){alert("Нет связи с сервером");}
+}
+async function saveImgEngine(){
+  const e=$("imgEng").value;
+  try{const r=await fetch(API+"/admin/image_engine",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({key:KEY,engine:e})});
+    const d=await r.json(); if(r.ok){renderProviders(d.status);alert("Движок картинок: "+e);} else alert(d.detail||"Ошибка");
   }catch(e){alert("Нет связи с сервером");}
 }
 async function saveVoice(){

@@ -65,6 +65,7 @@ def _load():
     _state.setdefault("media", {})
     _state.setdefault("voice", "irina")
     _state.setdefault("local_vision", "")
+    _state.setdefault("image_engine", "pollinations")
     _sync_config()
 
 
@@ -214,6 +215,16 @@ def set_local_vision(model: str):
         _save()
 
 
+def get_image_engine() -> str:
+    return _state.get("image_engine", "pollinations")
+
+
+def set_image_engine(engine: str):
+    with _lock:
+        _state["image_engine"] = engine if engine in ("pollinations", "comfyui") else "pollinations"
+        _save()
+
+
 def get_voice() -> str:
     return _state.get("voice", "irina")
 
@@ -236,6 +247,7 @@ def status() -> dict:
         "vision_provider": pick_vision(),
         "local_vision": _state.get("local_vision", ""),
         "local_vision_models": ["qwen2.5vl:7b", "llava", "moondream", "llama3.2-vision"],
+        "image_engine": _state.get("image_engine", "pollinations"),
         "voice": _state.get("voice", "irina"),
         "voices": all_voices,
         "voices_ready": voices_ready,
