@@ -127,7 +127,7 @@ def generate_image(prompt: str, enhance: bool = True) -> dict:
     seed = random.randint(1, 1_000_000)
     q = urllib.parse.quote(eng)
     url = (f"https://image.pollinations.ai/prompt/{q}"
-           f"?width=1024&height=1120&nologo=true&seed={seed}&model=flux")
+           f"?width=1024&height=1024&nologo=true&nofeed=true&enhance=true&seed={seed}&model=flux")
     out = {"prompt": prompt, "enhanced": eng, "url": url}
     pollinations_ok = False
     try:
