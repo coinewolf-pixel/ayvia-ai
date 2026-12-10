@@ -60,20 +60,34 @@ def edit_image(image_url: str, instruction: str) -> dict:
     return out
 
 
+def _try_comfy(eng: str) -> dict | None:
+    """Попытка сгенерировать через локальный ComfyUI."""
+    try:
+        import comfy
+        if comfy.available():
+            result = comfy.generate(eng)
+            if result and result.get("image_b64"):
+                return result
+    except Exception:
+        pass
+    return None
+
+
 def generate_image(prompt: str, enhance: bool = True) -> dict:
     clean_p = _clean_prompt_flags(prompt)
     eng = _clean_prompt_flags(_enhance_prompt(clean_p)) if enhance else clean_p
-    # локальный ComfyUI (без вотермарки), если выбран в админке — иначе откат ниже
+
+    # 1. Если в админке выбран ComfyUI — пробуем сразу
     try:
         from ai_backend import get_image_engine
         if get_image_engine() == "comfyui":
-            import comfy
-            if comfy.available():
-                _c = comfy.generate(eng)
-                if _c and _c.get("image_b64"):
-                    return {"prompt": prompt, "enhanced": eng, **_c}
+            c = _try_comfy(eng)
+            if c:
+                return {"prompt": prompt, "enhanced": eng, **c}
     except Exception:
         pass
+
+    # 2. Fal.ai если есть ключ
     fal_key = os.getenv("FAL_KEY", "").strip()
     if fal_key:
         try:
@@ -98,27 +112,40 @@ def generate_image(prompt: str, enhance: bool = True) -> dict:
             }
         except Exception:
             pass
+
+    # 3. Pollinations
     seed = random.randint(1, 1_000_000)
     q = urllib.parse.quote(eng)
-    # берём с запасом по высоте, чтобы срезать нижнюю полоску с вотермаркой
     url = (f"https://image.pollinations.ai/prompt/{q}"
            f"?width=1024&height=1120&nologo=true&seed={seed}&model=flux")
     out = {"prompt": prompt, "enhanced": eng, "url": url}
-    # скачиваем и обрезаем вотермарку → отдаём чистую картинку (base64)
+    pollinations_ok = False
     try:
         import io as _io
         from PIL import Image
         r = httpx.get(url, timeout=120, follow_redirects=True)
         r.raise_for_status()
-        im = Image.open(_io.BytesIO(r.content)).convert("RGB")
-        w, h = im.size
-        im = im.crop((0, 0, w, min(w, h)))  # квадрат сверху — нижняя полоса с лого отрезана
-        b = _io.BytesIO()
-        im.save(b, "JPEG", quality=90)
-        out["image_b64"] = base64.b64encode(b.getvalue()).decode()
-        out["mime"] = "image/jpeg"
+        content = r.content
+        # Простая проверка на лимит (если вернулся маленький файл или содержит "limit")
+        if len(content) > 50_000 and b"Free limit" not in content and b"pollinations" not in content.lower():
+            im = Image.open(_io.BytesIO(content)).convert("RGB")
+            w, h = im.size
+            im = im.crop((0, 0, w, min(w, h)))
+            b = _io.BytesIO()
+            im.save(b, "JPEG", quality=90)
+            out["image_b64"] = base64.b64encode(b.getvalue()).decode()
+            out["mime"] = "image/jpeg"
+            out["engine"] = "pollinations"
+            pollinations_ok = True
     except Exception:
-        pass  # не вышло обрезать — браузер покажет по url (с лого)
+        pass
+
+    # 4. Если Pollinations не сработал (лимит/ошибка) — фолбэк на ComfyUI
+    if not pollinations_ok:
+        c = _try_comfy(eng)
+        if c:
+            return {"prompt": prompt, "enhanced": eng, **c, "engine": "comfyui-fallback"}
+
     return out
 
 
@@ -212,9 +239,7 @@ def _render_reveal(data: dict) -> str:
 def make_slides(topic: str) -> dict:
     raw = chat([{"role": "system", "content": SLIDES_SYSTEM},
                 {"role": "user", "content": topic}], max_tokens=2500, temperature=0.5)
-    # 1) основной формат — маркеры ---SLIDE---
     data = _parse_slides(raw)
-    # 2) запас — вдруг пришёл JSON
     if not data.get("slides"):
         try:
             d = _extract_json(raw)
@@ -222,7 +247,6 @@ def make_slides(topic: str) -> dict:
                 data = d
         except Exception:
             pass
-    # 3) совсем не разобралось — делаем слайды из обычного текста (без сырого JSON)
     if not data.get("slides"):
         clean = re.sub(r"[{}\[\]\"]", " ", raw)
         chunks = [c.strip() for c in re.split(r"(?<=[.!?])\s+|\n+", clean) if len(c.strip()) > 3][:12]
