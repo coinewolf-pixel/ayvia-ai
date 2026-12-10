@@ -1,1 +1,113 @@
-PLACEHOLDER
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ayvia AI</title>
+<style>
+body{margin:0;background:#0d0d0d;color:#eee;font-family:system-ui,sans-serif;}
+#chat{max-width:800px;margin:0 auto;padding:20px;padding-bottom:100px;}
+.msg{margin:12px 0;padding:12px 16px;border-radius:12px;max-width:85%;}
+.me{background:#2a2a2a;margin-left:auto;}
+.ai{background:#1a1a1a;}
+#inputbar{position:fixed;bottom:0;left:0;right:0;background:#111;padding:12px;display:flex;gap:8px;}
+#input{flex:1;padding:12px;border-radius:8px;border:1px solid #333;background:#1a1a1a;color:#fff;}
+button{background:#f5c84b;border:none;padding:12px 16px;border-radius:8px;cursor:pointer;}
+img{max-width:100%;border-radius:8px;}
+.typing span{display:inline-block;width:6px;height:6px;background:#888;border-radius:50%;margin:0 2px;animation:blink 1s infinite;}
+@keyframes blink{50%{opacity:0;}}
+</style>
+</head>
+<body>
+<div id="chat"></div>
+<div id="inputbar">
+  <input id="input" placeholder="Спросите меня о чём угодно..." />
+  <input type="file" id="file" accept="image/*" hidden>
+  <button onclick="document.getElementById('file').click()">📎</button>
+  <button onclick="send()">➤</button>
+</div>
+
+<script>
+const API = location.origin.includes("8187") ? "" : "http://192.168.50.83:8187";
+const TYP = '<span class="typing"><span></span><span></span><span></span></span>';
+let history = [];
+let pendingImg = null;
+
+function $(id){return document.getElementById(id);}
+function bubble(who, html){
+  const d = document.createElement("div");
+  d.className = "msg " + who;
+  d.innerHTML = html;
+  $("chat").appendChild(d);
+  d.scrollIntoView({block:"end"});
+  return d;
+}
+function showImage(el, d){
+  const src = d.image_b64 ? ("data:" + (d.mime||"image/jpeg") + ";base64," + d.image_b64) : d.url;
+  el.innerHTML = src ? `<img src="${src}">` : (d.answer || "Картинка");
+}
+
+async function send(){
+  const text = $("input").value.trim();
+  const img = pendingImg;
+  $("input").value = "";
+  pendingImg = null;
+  if(!text && !img) return;
+
+  if(img){
+    bubble("me", `<img src="${img}" style="max-width:200px"><br>${text||""}`);
+  } else {
+    bubble("me", text);
+  }
+
+  const editWords = /delay|delai|izmin|izmeni|sdelai|сделай|измени|golaya|голая|naked|nude|pozu|позу/i;
+  if(img && text && editWords.test(text)){
+    const b = bubble("ai", TYP);
+    try{
+      const r = await fetch(API + "/edit", {
+        method: "POST",
+        headers: {"Content-Type":"application/json"},
+        body: JSON.stringify({image: img, instruction: text})
+      });
+      const d = await r.json();
+      if(d.image_b64 || d.type === "image") showImage(b, d);
+      else b.textContent = d.answer || d.detail || "Не удалось отредактировать";
+    }catch(e){ b.textContent = "Ошибка редактирования"; }
+    return;
+  }
+
+  const content = img
+    ? [{type:"text", text: text || "Опиши это фото"}, {type:"image_url", image_url:{url:img}}]
+    : text;
+  history.push({role:"user", content});
+  const b = bubble("ai", TYP);
+  try{
+    const r = await fetch(API + (img ? "/chat" : "/assistant"), {
+      method: "POST",
+      headers: {"Content-Type":"application/json"},
+      body: JSON.stringify({messages: history})
+    });
+    const d = await r.json();
+    if(d.type === "image") showImage(b, d);
+    else {
+      const a = d.answer || d.reply || d.text || d.content || "Готово.";
+      b.textContent = a;
+      history.push({role:"assistant", content: a});
+    }
+  }catch(e){
+    b.textContent = "Не удалось связаться с ИИ.";
+  }
+}
+
+$("file").onchange = e => {
+  const f = e.target.files[0];
+  if(!f) return;
+  const r = new FileReader();
+  r.onload = () => { pendingImg = r.result; };
+  r.readAsDataURL(f);
+};
+$("input").onkeydown = e => { if(e.key === "Enter" && !e.shiftKey){ e.preventDefault(); send(); } };
+</script>
+<script src="/agent_widget.js"></script>
+</body>
+</html>
