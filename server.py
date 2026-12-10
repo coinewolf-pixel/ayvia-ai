@@ -226,7 +226,10 @@ def assistant_endpoint(body: AssistIn):
             if is_big_project(text) and not is_build_cmd(text):
                 _credit(body.served_by, "plan", 1.0, "план проекта")
                 return {"type": "chat", "answer": propose(text)}
-            out = build_zip(text, context=body.messages[:-1]); out["type"] = "code"
+            out = build_zip(text, context=body.messages[:-1])
+            if out.get("fallback"):
+                return {"type": "chat", "answer": out.get("text") or "Готово."}
+            out["type"] = "code"
             _credit(body.served_by, "code", 2.0, "код/zip"); return out
         if intent == "image":
             out = generate_image(text); out["type"] = "image"
