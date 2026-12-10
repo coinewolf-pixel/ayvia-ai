@@ -20,7 +20,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from ai_backend import (chat, get_config, set_config, status as providers_status,
-                        set_provider, set_primary, VisionUnavailable)
+                        set_provider, set_primary, VisionUnavailable,
+                        get_voice, set_voice)
 from laws import ask_constitution
 from reader import answer_from_url
 from coder import build_zip
@@ -70,6 +71,7 @@ class AssistIn(BaseModel):
 class TtsIn(BaseModel):
     text: str
     lang: str | None = None
+    voice: str | None = None
 
 
 class ImageIn(BaseModel):
@@ -162,7 +164,7 @@ def tts_endpoint(body: TtsIn):
     """Бесплатная озвучка ответа (mp3 в base64)."""
     try:
         from voice import tts
-        return tts(body.text, body.lang)
+        return tts(body.text, body.lang, body.voice or get_voice())
     except Exception as e:
         raise HTTPException(502, f"озвучка недоступна: {e}")
 
@@ -311,6 +313,18 @@ class ProviderIn(BaseModel):
     model: str | None = None
     base_url: str | None = None
     make_primary: bool = False
+
+
+class VoiceIn(BaseModel):
+    key: str
+    voice: str
+
+
+@app.post("/admin/voice")
+def admin_set_voice(body: VoiceIn):
+    _admin(body.key)
+    set_voice(body.voice)
+    return {"ok": True, "status": providers_status()}
 
 
 @app.get("/admin/providers")

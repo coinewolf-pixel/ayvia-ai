@@ -144,7 +144,21 @@ function renderProviders(st){
       +'<div class="row2"><div><label>API-ключ</label><input id="k_'+m.id+'" type="password" placeholder="ключ"></div></div>'
       +'<div style="margin-top:10px"><button class="btn" onclick="saveProv(\''+m.id+'\')">Сохранить ключ</button></div></div>';
   });
+  // голос озвучки
+  html+='<h3 class="muted" style="margin-top:16px">🔊 Голос озвучки</h3><div style="'+box+'">';
+  html+='<label>Голос (Piper — офлайн)</label><select id="voiceSel" style="width:100%;padding:8px;border-radius:8px;background:#111;color:#eee;border:1px solid #333">';
+  (st.voices||[]).forEach(v=>{const ready=(st.voices_ready||[]).includes(v);
+    html+='<option value="'+v+'"'+(v===st.voice?' selected':'')+'>'+v+(ready?' ✓':' (не установлен)')+'</option>';});
+  html+='</select>';
+  if(!(st.voices_ready||[]).length)html+='<p class="muted" style="margin-top:8px">Голоса Piper ещё не установлены. На сервере выполни <b>bash setup_voice.sh</b>. Пока озвучивает голос Google (gTTS).</p>';
+  html+='<div style="margin-top:10px"><button class="btn" onclick="saveVoice()">Сохранить голос</button></div></div>';
   $("provList").innerHTML=html;
+}
+async function saveVoice(){
+  const v=$("voiceSel").value;
+  try{const r=await fetch(API+"/admin/voice",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({key:KEY,voice:v})});
+    const d=await r.json(); if(r.ok){renderProviders(d.status);alert("Голос сохранён: "+v);} else alert(d.detail||"Ошибка");
+  }catch(e){alert("Нет связи с сервером");}
 }
 async function saveProv(id,primary){
   const body={key:KEY,provider:id,make_primary:!!primary};

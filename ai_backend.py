@@ -54,7 +54,7 @@ _ENV_KEYS = {"openai": "OPENAI_API_KEY", "xai": "XAI_API_KEY", "gemini": "GEMINI
              "anthropic": "ANTHROPIC_API_KEY", "deepseek": "DEEPSEEK_API_KEY",
              "openrouter": "OPENROUTER_API_KEY"}
 
-_state = {"primary": "local", "providers": {}, "media": {}}
+_state = {"primary": "local", "providers": {}, "media": {}, "voice": "irina"}
 # CONFIG зеркалит основного провайдера — им пользуются coder/media/router напрямую.
 CONFIG = {"base_url": PROVIDERS["local"]["base_url"], "api_key": "ollama",
           "model": PROVIDERS["local"]["model"]}
@@ -74,6 +74,7 @@ def _load():
     _state.setdefault("primary", "local")
     _state.setdefault("providers", {})
     _state.setdefault("media", {})
+    _state.setdefault("voice", "irina")
     _sync_config()
 
 
@@ -184,10 +185,29 @@ def set_primary(provider: str):
         _sync_config()
 
 
+def get_voice() -> str:
+    return _state.get("voice", "irina")
+
+
+def set_voice(voice: str):
+    with _lock:
+        _state["voice"] = (voice or "irina").strip()
+        _save()
+
+
 def status() -> dict:
+    try:
+        import voice as _voice
+        voices_ready = _voice.available_voices()
+        all_voices = list(_voice.PIPER_VOICES.keys())
+    except Exception:
+        voices_ready, all_voices = [], []
     return {
         "primary": _effective_primary(),
         "vision_provider": pick_vision(),
+        "voice": _state.get("voice", "irina"),
+        "voices": all_voices,
+        "voices_ready": voices_ready,
         "providers": [{
             "id": p, "label": PROVIDERS[p]["label"], "vision": PROVIDERS[p]["vision"],
             "needs_key": PROVIDERS[p]["needs_key"], "configured": configured(p),
