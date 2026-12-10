@@ -1,5 +1,8 @@
 """
-Ayvia Voice — бесплатная озвучка ответов (TTS) с автоопределением языка (ARM / RUS / ENG).
+Ayvia Voice — озвучка ответов (TTS):
+  1) OhanTTS (Metric-AI/OhanTTS-v0.1) — живая армянская/мультиязычная речь + клонирование голоса (если запущен SGLang-Omni);
+  2) Piper TTS (офлайн на CPU) — автопереключение ARM (gor) / RUS (irina) / ENG (amy);
+  3) gTTS — облачный резерв.
 """
 from __future__ import annotations
 import base64
@@ -9,9 +12,14 @@ import re
 import subprocess
 import tempfile
 from shutil import which
+import httpx
 
 _DIR = os.path.dirname(os.path.abspath(__file__))
 VOICES_DIR = os.path.join(_DIR, "data", "voices")
+
+OHANTTS_URL = os.getenv("OHANTTS_URL", "http://127.0.0.1:8000").rstrip("/")
+OHANTTS_REF_WAV = os.getenv("OHANTTS_REF_WAV", os.path.join(VOICES_DIR, "reference.wav"))
+OHANTTS_REF_TEXT = os.getenv("OHANTTS_REF_TEXT", "")
 
 PIPER_VOICES = {
     "gor":    "hy_AM-gor-medium.onnx",    # армянский (мужской)
@@ -35,8 +43,43 @@ def _lang_of(text: str) -> str:
 
 
 def _prep_armenian(text: str) -> str:
-    # Заменяем латинскую точку в конце предложений на армянский верцакет (։) для живой интонации
     return re.sub(r"\.(?=\s|$)", "։", text)
+
+
+def _split_chunks(text: str, max_len: int = 280) -> list[str]:
+    """OhanTTS генерирует до ~20 сек за запрос, поэтому длинный текст режем по предложениям."""
+    parts = re.split(r"(?<=[.!?։])\s+", text)
+    chunks, cur = [], ""
+    for p in parts:
+        if len(cur) + len(p) + 1 <= max_len:
+            cur = (cur + " " + p).strip()
+        else:
+            if cur:
+                chunks.append(cur)
+            cur = p[:max_len]
+    if cur:
+        chunks.append(cur)
+    return chunks or [text[:max_len]]
+
+
+def _tts_ohantts(text: str) -> dict:
+    payload: dict = {"input": text, "response_format": "wav"}
+    if os.path.exists(OHANTTS_REF_WAV) and OHANTTS_REF_TEXT.strip():
+        with open(OHANTTS_REF_WAV, "rb") as f:
+            ref_b64 = base64.b64encode(f.read()).decode("ascii")
+        payload["references"] = [{
+            "data": ref_b64,
+            "media_type": "audio/wav",
+            "text": OHANTTS_REF_TEXT.strip(),
+        }]
+    r = httpx.post(f"{OHANTTS_URL}/v1/audio/speech", json=payload, timeout=45)
+    r.raise_for_status()
+    return {
+        "audio_b64": base64.b64encode(r.content).decode(),
+        "mime": "audio/wav",
+        "engine": "ohantts",
+        "voice": "ohan-v0.1",
+    }
 
 
 def available_voices() -> list[str]:
@@ -82,7 +125,15 @@ def tts(text: str, lang: str | None = None, voice: str | None = None) -> dict:
     t = t[:1200]
     detected = _lang_of(t)
 
-    # Автоматический выбор голоса под язык текста (ARM / RUS / ENG)
+    # 1. Пробуем OhanTTS (если запущен на порту 8000 или указан OHANTTS_URL)
+    if OHANTTS_URL:
+        try:
+            short_t = _split_chunks(t, 280)[0]
+            return _tts_ohantts(short_t)
+        except Exception:
+            pass  # если OhanTTS не запущен — тихо переходим на Piper
+
+    # 2. Автоматический выбор голоса Piper под язык (ARM / RUS / ENG)
     if detected == "hy":
         v = "gor"
         t = _prep_armenian(t)
