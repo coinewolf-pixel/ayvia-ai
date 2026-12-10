@@ -5,17 +5,19 @@
 (function () {
   const VIEW_W = 1366, VIEW_H = 820;
   let poll = null;
-  let big = false;
+  let sizeIdx = 1; // 0 — маленький, 1 — обычный, 2 — большой
   const el = (id) => document.getElementById(id);
 
-  const NORMAL = "position:fixed;bottom:70px;right:20px;width:470px;max-width:94vw;max-height:84vh;" +
-    "background:#141720;border:1px solid #2d3344;border-radius:14px;z-index:99999;" +
-    "box-shadow:0 12px 32px rgba(0,0,0,.65);overflow:auto;font-family:system-ui,sans-serif;" +
-    "color:#e5e7eb;display:flex;flex-direction:column;";
-  const BIG = "position:fixed;top:3vh;left:3vw;width:94vw;height:92vh;max-width:none;max-height:none;" +
-    "background:#141720;border:1px solid #2d3344;border-radius:14px;z-index:99999;" +
-    "box-shadow:0 12px 40px rgba(0,0,0,.75);overflow:auto;font-family:system-ui,sans-serif;" +
-    "color:#e5e7eb;display:flex;flex-direction:column;";
+  // resize:both — можно тянуть угол и задавать любой размер «как хотим»
+  const BASE = "position:fixed;background:#141720;border:1px solid #2d3344;border-radius:14px;" +
+    "z-index:99999;box-shadow:0 12px 32px rgba(0,0,0,.65);overflow:auto;resize:both;" +
+    "font-family:system-ui,sans-serif;color:#e5e7eb;display:flex;flex-direction:column;";
+  const SIZES = [
+    BASE + "bottom:70px;right:20px;width:360px;height:60vh;min-width:300px;min-height:240px;max-width:94vw;", // маленький
+    BASE + "bottom:70px;right:20px;width:470px;height:84vh;min-width:320px;min-height:280px;max-width:94vw;", // обычный
+    BASE + "top:3vh;left:3vw;width:94vw;height:92vh;min-width:320px;min-height:280px;",                        // большой
+  ];
+  const NORMAL = SIZES[1];
 
   function build() {
     if (el("ayvia-screen-btn")) return;
@@ -35,7 +37,7 @@
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 14px;background:#1b1f2b;border-bottom:1px solid #2d3344;position:sticky;top:0;">
         <span style="font-size:13px;font-weight:700;color:#f5c84b;white-space:nowrap;">🖥️ Экран ИИ</span>
         <span id="ayvia-a-status" style="font-size:11px;color:#9ca3af;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Ожидание</span>
-        <button id="ayvia-a-big" title="Увеличить" style="background:#2d3344;color:#e5e7eb;border:none;border-radius:7px;padding:4px 9px;font-size:13px;cursor:pointer;">⛶</button>
+        <button id="ayvia-a-big" title="Размер: маленький / обычный / большой" style="background:#2d3344;color:#e5e7eb;border:none;border-radius:7px;padding:4px 9px;font-size:13px;cursor:pointer;">⛶</button>
         <button id="ayvia-a-hide" title="Свернуть" style="background:#2d3344;color:#e5e7eb;border:none;border-radius:7px;padding:4px 9px;font-size:13px;cursor:pointer;">—</button>
       </div>
 
@@ -73,8 +75,8 @@
     };
     el("ayvia-a-hide").onclick = () => { panel.style.display = "none"; };
     el("ayvia-a-big").onclick = () => {
-      big = !big;
-      panel.style.cssText = big ? BIG : NORMAL;
+      sizeIdx = (sizeIdx + 1) % SIZES.length;
+      panel.style.cssText = SIZES[sizeIdx];
     };
     el("ayvia-a-run").onclick = runAgent;
     el("ayvia-a-stop").onclick = stopAgent;
