@@ -15,6 +15,7 @@ from pydantic import BaseModel
 router = APIRouter()
 SCREEN_PATH = Path("data/agent_screen.jpg")
 SCREEN_PATH.parent.mkdir(parents=True, exist_ok=True)
+ACTIVITY_PATH = Path("data/agent_activity.jsonl")
 
 AGENT_STATE: dict = {
     "running": False,
@@ -81,6 +82,8 @@ def _run_loop(goal: str, max_steps: int):
             "stop_requested": False, "updated": time.time(),
         })
 
+    visited: list[str] = []
+    started = time.time()
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True, args=["--no-sandbox", "--disable-dev-shm-usage"])
@@ -108,6 +111,8 @@ def _run_loop(goal: str, max_steps: int):
                 except Exception:
                     pass
                 url_now = page.url
+                if url_now and (not visited or visited[-1] != url_now):
+                    visited.append(url_now)
 
                 prompt = (
                     f"ЦЕЛЬ: {goal}\n"
@@ -181,6 +186,15 @@ def _run_loop(goal: str, max_steps: int):
     finally:
         with _lock:
             AGENT_STATE["running"] = False
+            final = AGENT_STATE.get("final_answer", "")
+            steps_done = AGENT_STATE.get("step", 0)
+        try:  # сохраняем активность: что делал агент и какие сайты открывал
+            with ACTIVITY_PATH.open("a", encoding="utf-8") as f:
+                f.write(json.dumps({"goal": goal, "steps": steps_done,
+                                    "urls": visited[-20:], "final_answer": final,
+                                    "ts": started}, ensure_ascii=False) + "\n")
+        except Exception:
+            pass
 
 
 @router.post("/agent/auto-run")

@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Память ИИ — Ayvia</title>
+<style>
+  :root{--bg:#0d0f15;--card:#141720;--line:#252a38;--gold:#f5c84b;--muted:#9ca3af;--text:#e5e7eb;}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,sans-serif;}
+  .wrap{max-width:900px;margin:0 auto;padding:24px 18px 60px;}
+  a.back{color:var(--gold);text-decoration:none;font-size:14px;}
+  h1{font-size:24px;margin:14px 0 4px;}
+  .sub{color:var(--muted);font-size:13px;margin-bottom:20px;}
+  .stats{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:24px;}
+  .stat{flex:1;min-width:150px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px;}
+  .stat .n{font-size:26px;font-weight:700;color:var(--gold);}
+  .stat .l{font-size:12px;color:var(--muted);margin-top:2px;}
+  h2{font-size:16px;margin:26px 0 10px;border-left:3px solid var(--gold);padding-left:10px;}
+  .item{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin-bottom:12px;}
+  .item .t{font-weight:600;margin-bottom:4px;}
+  .item .d{font-size:12px;color:var(--muted);margin-bottom:8px;}
+  .item .s{font-size:13px;color:#cbd5e1;white-space:pre-wrap;line-height:1.5;}
+  .sites{margin-top:10px;display:flex;flex-direction:column;gap:3px;}
+  .sites a{color:#6ea8fe;font-size:12px;text-decoration:none;word-break:break-all;}
+  .empty{color:var(--muted);font-size:13px;padding:16px;text-align:center;}
+  .tag{display:inline-block;background:#1b1f2b;border:1px solid var(--line);border-radius:6px;padding:2px 7px;font-size:11px;color:var(--muted);margin-right:6px;}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <a class="back" href="app.html">← Назад в чат</a>
+  <h1>🧠 Память ИИ</h1>
+  <div class="sub">Что Ayvia выучила из интернета и что делал агент.</div>
+
+  <div class="stats">
+    <div class="stat"><div class="n" id="s-learned">—</div><div class="l">тем изучено</div></div>
+    <div class="stat"><div class="n" id="s-train">—</div><div class="l">примеров для обучения</div></div>
+    <div class="stat"><div class="n" id="s-act">—</div><div class="l">задач агента</div></div>
+  </div>
+
+  <h2>Выученные знания</h2>
+  <div id="topics"><div class="empty">Загрузка…</div></div>
+
+  <h2>Чем занимался агент</h2>
+  <div id="activity"><div class="empty">Загрузка…</div></div>
+</div>
+
+<script>
+const API = localStorage.getItem('ayvia_api') || '';
+function fmt(ts){ if(!ts) return ''; try{ return new Date(ts*1000).toLocaleString('ru-RU'); }catch(e){ return ''; } }
+function esc(s){ return (s||'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
+function host(u){ try{ return new URL(u).hostname.replace('www.',''); }catch(e){ return u; } }
+
+async function load(){
+  let d;
+  try{ const r = await fetch(API + '/memory/list'); d = await r.json(); }
+  catch(e){ document.getElementById('topics').innerHTML = '<div class="empty">Не удалось загрузить память.</div>'; return; }
+
+  document.getElementById('s-learned').textContent = d.learned_count ?? 0;
+  document.getElementById('s-train').textContent = d.train_count ?? 0;
+  document.getElementById('s-act').textContent = d.activity_count ?? 0;
+
+  const tbox = document.getElementById('topics');
+  if(!(d.topics||[]).length){ tbox.innerHTML = '<div class="empty">Пока ничего не изучено. Напиши в чате: «изучи в интернете про …».</div>'; }
+  else{
+    tbox.innerHTML = d.topics.map(t => `
+      <div class="item">
+        <div class="t">${esc(t.topic)}</div>
+        <div class="d">${fmt(t.ts)} · источников: ${(t.sources||[]).length}</div>
+        <div class="s">${esc(t.summary)}${t.summary && t.summary.length>=400?'…':''}</div>
+        ${(t.sources||[]).length ? '<div class="sites">'+t.sources.map(u=>`<a href="${esc(u)}" target="_blank" rel="noopener">🔗 ${esc(host(u))}</a>`).join('')+'</div>' : ''}
+      </div>`).join('');
+  }
+
+  const abox = document.getElementById('activity');
+  if(!(d.activity||[]).length){ abox.innerHTML = '<div class="empty">Агент ещё ничего не делал. Открой «Экран ИИ» и дай ему задачу.</div>'; }
+  else{
+    abox.innerHTML = d.activity.map(a => `
+      <div class="item">
+        <div class="t">${esc(a.goal)}</div>
+        <div class="d">${fmt(a.ts)} · <span class="tag">${a.steps} шагов</span> сайтов: ${(a.urls||[]).length}</div>
+        ${a.final_answer ? `<div class="s">${esc(a.final_answer)}</div>` : ''}
+        ${(a.urls||[]).length ? '<div class="sites">'+a.urls.map(u=>`<a href="${esc(u)}" target="_blank" rel="noopener">🔗 ${esc(host(u))}</a>`).join('')+'</div>' : ''}
+      </div>`).join('');
+  }
+}
+load();
+setInterval(load, 10000);
+</script>
+</body>
+</html>

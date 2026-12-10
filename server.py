@@ -45,6 +45,8 @@ from autonomous_agent import router as auto_agent_router  # noqa: E402
 app.include_router(auto_agent_router)
 from manual_browser import router as manual_router  # noqa: E402
 app.include_router(manual_router)
+from memory_api import router as memory_router  # noqa: E402
+app.include_router(memory_router)
 
 def _admin(key: str):
     if not ADMIN_KEY or key != ADMIN_KEY:
