@@ -4,6 +4,7 @@ Ayvia Autonomous Agent — цикл Reason -> Act -> Observe в Playwright.
 """
 import base64
 import json
+import os
 import re
 import threading
 import time
@@ -132,7 +133,9 @@ def _run_loop(goal: str, max_steps: int):
                     '"url":"если goto","id":номер,"text":"для type","enter":true,"answer":"если done"}'
                 )
                 try:
-                    raw = chat([{"role": "user", "content": prompt}], max_tokens=250, temperature=0.2)
+                    raw = chat([{"role": "user", "content": prompt}],
+                               model=os.getenv("AGENT_MODEL", "qwen2.5:7b"),
+                               max_tokens=250, temperature=0.2)
                 except Exception as e:
                     raw = '{"action":"done","thought":"ошибка модели","answer":"' + str(e) + '"}'
 

@@ -203,7 +203,7 @@ def chat(messages: list[dict], model: str | None = None, max_tokens: int = 2000,
     resp = client.chat.completions.create(
         model=mdl, messages=full, temperature=min(temperature, 0.55), max_tokens=max_tokens,
         frequency_penalty=0.6, presence_penalty=0.4,
-        timeout=120 if vision else 60)
+        timeout=120 if vision else 90)
     ans = resp.choices[0].message.content or ""
     import re as _re
     ans = _re.sub(r"<think>.*?</think>\s*", "", ans, flags=_re.S)
