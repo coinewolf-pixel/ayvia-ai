@@ -19,6 +19,12 @@ from ai_backend import chat
 
 
 # ---------- КАРТИНКИ ----------
+
+def _clean_prompt_flags(p: str) -> str:
+    p = re.sub(r"--\w+\s+[\w.:-]+", "", p)
+    p = re.sub(r"\s+", " ", p).strip()
+    return p[:420]
+
 def _enhance_prompt(prompt: str) -> str:
     """Переводим запрос в английский промпт, строго сохраняя сам объект (важно для транслита)."""
     try:
@@ -50,7 +56,32 @@ def edit_image(image_url: str, instruction: str) -> dict:
 
 
 def generate_image(prompt: str, enhance: bool = True) -> dict:
-    eng = _enhance_prompt(prompt) if enhance else prompt
+    clean_p = _clean_prompt_flags(prompt)
+    eng = _clean_prompt_flags(_enhance_prompt(clean_p)) if enhance else clean_p
+    fal_key = os.getenv("FAL_KEY", "").strip()
+    if fal_key:
+        try:
+            fal_gen_url = "https://fal" + ".run/fal-ai/flux-pro/v1.1"
+            r = httpx.post(
+                fal_gen_url,
+                headers={"Authorization": f"Key {fal_key}", "Content-Type": "application/json"},
+                json={"prompt": eng, "image_size": "portrait_4_3", "safety_tolerance": "5", "output_format": "jpeg"},
+                timeout=90,
+            )
+            r.raise_for_status()
+            out_url = r.json()["images"][0]["url"]
+            img_resp = httpx.get(out_url, timeout=60)
+            img_resp.raise_for_status()
+            return {
+                "prompt": prompt,
+                "enhanced": eng,
+                "url": out_url,
+                "image_b64": base64.b64encode(img_resp.content).decode(),
+                "mime": "image/jpeg",
+                "engine": "flux-pro-1.1",
+            }
+        except Exception:
+            pass
     seed = random.randint(1, 1_000_000)
     q = urllib.parse.quote(eng)
     # берём с запасом по высоте, чтобы срезать нижнюю полоску с вотермаркой
