@@ -224,6 +224,13 @@ function noServer(){if(!API){const s=prompt("Чат не нашёл сервер
 
 async function send(){const inp=$("input");const text=inp.value.trim();if(!text&&!pendingImg)return;
   const img=pendingImg;bubble("me",text,img);inp.value="";grow(inp);cp();
+  // открыть / изучить / скриншот сайта
+  if(!img){
+    const um=text.match(/(https?:\/\/[^\s]+|[a-zA-Zа-яёА-ЯЁ0-9-]+\.(?:am|com|net|org|ru|io|ai|co|me|dev|app|site|online|store|shop|info|biz)[^\s]*)/i);
+    if(um && /(скрин|screenshot|scrin|открой|otkroy|изуч|izuch|посмотри сайт|zaydi|зайди)/i.test(text)){
+      return browseSite(um[0], text);
+    }
+  }
   // фото + команда изменить → редактирование фото
   if(img && /(измен|помен|замен|добав|убер|перекрас|сделай (светл|тёмн|темн|больш|меньш)|фон|edit|удали)/i.test(text)){
     const b=bubble("ai","");b.innerHTML=TYP+' меняю фото…';
@@ -365,6 +372,30 @@ function showSlides(b,d){const bytes=Uint8Array.from(atob(d.html_b64),c=>c.charC
   b.innerHTML="";const note=document.createElement("div");note.textContent="Готово: «"+(d.title||"")+"» — "+(d.count||0)+" слайдов.";b.appendChild(note);
   const open=document.createElement("a");open.href=bu;open.target="_blank";open.rel="noopener";open.textContent="▶ Открыть";open.style.cssText=GOLDBTN;b.appendChild(open);
   const dl=document.createElement("a");dl.href=bu;dl.download=d.file_name||"presentation.html";dl.textContent="⬇ Скачать";dl.style.cssText=GOLDBTN;b.appendChild(dl);b.scrollIntoView({block:"end"});}
+
+/* Открыть сайт: скриншот (бесплатный mShots) + изучить текст (/read) */
+async function browseSite(url, question){
+  if(!/^https?:\/\//i.test(url)) url="https://"+url;
+  const b=bubble("ai","");b.innerHTML=TYP+' открываю и изучаю сайт…';
+  // изучаем содержимое
+  let answer="";
+  try{
+    const leftover=(question||"").replace(url,"").replace(/^https?:\/\/\S+/,"").trim();
+    const q=leftover.length>4?leftover:"Кратко расскажи, о чём этот сайт и что на нём есть.";
+    const r=await fetch(API+"/read",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({url,question:q})});
+    const d=await r.json();answer=r.ok?d.answer:("Текст прочитать не удалось: "+(d.detail||""));
+  }catch(e){answer="Сайт открыт, но текст прочитать не удалось (возможно, сайт недоступен).";}
+  b.innerHTML="";
+  const im=new Image();im.alt="скриншот";im.style.cssText="max-width:100%;border:1px solid #333;border-radius:12px;display:block;margin-bottom:10px";
+  const shot="https://s.wordpress.com/mshots/v1/"+encodeURIComponent(url)+"?w=1200";
+  im.src=shot;
+  // mShots часто готовит скрин со 2-й попытки — обновим пару раз
+  let tries=0;const retry=()=>{if(tries++<3)setTimeout(()=>{im.src=shot+"&r="+tries},3000);};
+  im.onerror=retry;setTimeout(retry,3500);
+  b.appendChild(im);
+  const t=document.createElement("div");t.style.whiteSpace="pre-wrap";t.textContent=answer;b.appendChild(t);
+  b.scrollIntoView({block:"end"});
+}
 
 function micOn(on){const m=$("micBtn");if(m)m.classList.toggle("rec",on)}
 function startVoice(){const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
