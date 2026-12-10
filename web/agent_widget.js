@@ -36,7 +36,7 @@
     panel.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 14px;background:#1b1f2b;border-bottom:1px solid #2d3344;position:sticky;top:0;">
         <span style="font-size:13px;font-weight:700;color:#f5c84b;white-space:nowrap;">🖥️ Экран ИИ</span>
-        <span id="ayvia-a-status" style="font-size:11px;color:#9ca3af;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Ожидание</span>
+        <span id="ayvia-a-status" style="font-size:11px;color:#9ca3af;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Ожидание</span>
         <button id="ayvia-a-big" title="Размер: маленький / обычный / большой" style="background:#2d3344;color:#e5e7eb;border:none;border-radius:7px;padding:4px 9px;font-size:13px;cursor:pointer;">⛶</button>
         <button id="ayvia-a-hide" title="Свернуть" style="background:#2d3344;color:#e5e7eb;border:none;border-radius:7px;padding:4px 9px;font-size:13px;cursor:pointer;">—</button>
       </div>
