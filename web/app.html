@@ -289,13 +289,7 @@ async function imageGen(pre){
     const r=await fetch(API+"/image",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({prompt:desc})});
     const d=await r.json();
     if(!r.ok){b.textContent="Ошибка: "+(d.detail||"не вышло нарисовать");return;}
-    b.innerHTML='<span class="typing"><span></span><span></span><span></span></span> генерирую изображение…';
-    const im=new Image();
-    im.onload=()=>{b.innerHTML="";im.style.cssText="max-width:100%;border-radius:14px;display:block";b.appendChild(im);
-      const a=document.createElement("a");a.href=d.url;a.download="ayvia-image.jpg";a.textContent="⬇ Скачать";a.style.cssText=GOLDBTN;a.target="_blank";a.rel="noopener";b.appendChild(a);
-      b.scrollIntoView({block:"end"});};
-    im.onerror=()=>{b.textContent="Картинка не загрузилась. Попробуй ещё раз.";};
-    im.src=d.url;
+    showImage(b,d);return;
   }catch(e){b.textContent="Не удалось связаться с сервером."}
 }
 
@@ -348,10 +342,11 @@ function showCode(b,d){b.innerHTML="";
   const a=document.createElement("a");a.href="data:application/zip;base64,"+d.zip_b64;a.download=d.zip_name||"ayvia-code.zip";
   a.textContent="⬇  Скачать "+(d.zip_name||"код.zip");a.style.cssText=GOLDBTN;b.appendChild(a);b.scrollIntoView({block:"end"});}
 function showImage(b,d){b.innerHTML=TYP+' генерирую изображение…';
+  const src=d.image_b64?("data:"+(d.mime||"image/jpeg")+";base64,"+d.image_b64):d.url;
   const im=new Image();
   im.onload=()=>{b.innerHTML="";im.style.cssText="max-width:100%;border-radius:14px;display:block";b.appendChild(im);
-    const a=document.createElement("a");a.href=d.url;a.download="ayvia-image.jpg";a.textContent="⬇ Скачать";a.style.cssText=GOLDBTN;a.target="_blank";a.rel="noopener";b.appendChild(a);b.scrollIntoView({block:"end"});};
-  im.onerror=()=>{b.textContent="Картинка не загрузилась. Попробуй ещё раз.";};im.src=d.url;}
+    const a=document.createElement("a");a.href=src;a.download="ayvia-image.jpg";a.textContent="⬇ Скачать";a.style.cssText=GOLDBTN;a.target="_blank";a.rel="noopener";b.appendChild(a);b.scrollIntoView({block:"end"});};
+  im.onerror=()=>{b.textContent="Картинка не загрузилась. Попробуй ещё раз.";};im.src=src;}
 function showSearch(b,d){b.innerHTML="";
   const ans=document.createElement("div");ans.style.whiteSpace="pre-wrap";ans.textContent=d.answer||"";b.appendChild(ans);
   if((d.sources||[]).length){const src=document.createElement("div");src.style.cssText="margin-top:12px;font-size:14px;opacity:.9";

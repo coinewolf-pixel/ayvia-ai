@@ -20,12 +20,14 @@ from ai_backend import chat
 
 # ---------- КАРТИНКИ ----------
 def _enhance_prompt(prompt: str) -> str:
-    """Переводим/улучшаем промпт на английский — так генератор рисует точнее."""
+    """Переводим запрос в английский промпт, строго сохраняя сам объект (важно для транслита)."""
     try:
         p = chat([{"role": "user", "content": (
-            "Преврати это описание в короткий детальный промпт для генератора "
-            "изображений НА АНГЛИЙСКОМ. Верни ТОЛЬКО промпт, без кавычек и пояснений:\n"
-            + prompt)}], max_tokens=200, temperature=0.4).strip().strip('"').strip()
+            "Ниже запрос пользователя на картинку — возможно транслитом (русский латиницей). "
+            "Пойми ТОЧНО, что он просит, и НЕ придумывай других объектов. "
+            "Верни ТОЛЬКО короткий детальный промпт для генератора изображений НА АНГЛИЙСКОМ, "
+            "сохранив ровно тот объект или сцену, что просил пользователь. Без кавычек и пояснений.\n\n"
+            "Запрос: " + prompt)}], max_tokens=200, temperature=0.3).strip().strip('"').strip()
         if p and len(p) <= 500:
             return p
     except Exception:
@@ -37,9 +39,27 @@ def generate_image(prompt: str, enhance: bool = True) -> dict:
     eng = _enhance_prompt(prompt) if enhance else prompt
     seed = random.randint(1, 1_000_000)
     q = urllib.parse.quote(eng)
+    # берём с запасом по высоте, чтобы срезать нижнюю полоску с вотермаркой
     url = (f"https://image.pollinations.ai/prompt/{q}"
-           f"?width=1024&height=1024&nologo=true&seed={seed}&model=flux")
-    return {"prompt": prompt, "enhanced": eng, "url": url}
+           f"?width=1024&height=1120&nologo=true&seed={seed}&model=flux")
+    out = {"prompt": prompt, "enhanced": eng, "url": url}
+    # скачиваем и обрезаем вотермарку → отдаём чистую картинку (base64)
+    try:
+        import io as _io
+        import httpx
+        from PIL import Image
+        r = httpx.get(url, timeout=120, follow_redirects=True)
+        r.raise_for_status()
+        im = Image.open(_io.BytesIO(r.content)).convert("RGB")
+        w, h = im.size
+        im = im.crop((0, 0, w, min(w, h)))  # квадрат сверху — нижняя полоса с лого отрезана
+        b = _io.BytesIO()
+        im.save(b, "JPEG", quality=90)
+        out["image_b64"] = base64.b64encode(b.getvalue()).decode()
+        out["mime"] = "image/jpeg"
+    except Exception:
+        pass  # не вышло обрезать — браузер покажет по url (с лого)
+    return out
 
 
 # ---------- ПРЕЗЕНТАЦИИ ----------
