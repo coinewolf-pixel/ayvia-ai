@@ -206,10 +206,23 @@ function bubble(role,text,img){showChat();const m=document.createElement("div");
   const av=role==="me"?'<div class="av">Я</div>':'<div class="av"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l2.2 6.3L20.5 11l-6.3 2.2L12 20l-2.2-6.8L3.5 11l6.3-2.7z"/></svg></div>';
   const im=img?'<img src="'+img+'">':'';m.innerHTML=av+'<div class="bubble">'+im+esc(text)+'</div>';
   $("messages").appendChild(m);
-  if(role!=="me"){const sb=document.createElement("button");sb.textContent="🔊";sb.title="Озвучить";
+  if(role!=="me"){
+    const sb=document.createElement("button");sb.textContent="🔊";sb.title="Озвучить";
     sb.style.cssText="background:none;border:0;cursor:pointer;font-size:15px;opacity:.6;margin-top:4px";
-    sb.onclick=()=>{const bb=m.querySelector(".bubble");speak(bb?bb.textContent:"")};m.appendChild(sb);}
+    sb.onclick=()=>{const bb=m.querySelector(".bubble");speak(bb?bb.textContent:"")};m.appendChild(sb);
+    const lk=document.createElement("button");lk.textContent="👍";lk.title="Хороший ответ — в обучение";
+    lk.style.cssText="background:none;border:0;cursor:pointer;font-size:15px;opacity:.6;margin:4px 0 0 6px";
+    lk.onclick=()=>{const bb=m.querySelector(".bubble");likeAnswer(bb?bb.textContent:"",lk)};m.appendChild(lk);
+  }
   m.scrollIntoView({block:"end"});return m.querySelector(".bubble")}
+let _lastPrompt="";
+async function likeAnswer(answer,btn){
+  if(!answer||!_lastPrompt){return;}
+  try{
+    const r=await fetch(API+"/dataset/collect",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({prompt:_lastPrompt,answer})});
+    if(r.ok){btn.textContent="✓";btn.style.opacity=".9";btn.title="Сохранено для обучения";}
+  }catch(e){}
+}
 
 /* история (localStorage) */
 function loadChats(){try{return JSON.parse(localStorage.getItem('ayvia_chats')||'[]')}catch(e){return[]}}
@@ -229,6 +242,7 @@ const TYP='<span class="typing"><span></span><span></span><span></span></span>';
 function noServer(){return false;}
 
 async function send(){const inp=$("input");const text=inp.value.trim();if(!text&&!pendingImg)return;
+  if(text)_lastPrompt=text;
   const img=pendingImg;bubble("me",text,img);inp.value="";grow(inp);cp();
   // открыть / изучить / скриншот сайта
   if(!img){
