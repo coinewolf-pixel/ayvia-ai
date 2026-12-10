@@ -85,7 +85,12 @@ def _run_loop(goal: str, max_steps: int):
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True, args=["--no-sandbox", "--disable-dev-shm-usage"])
             page = browser.new_context(viewport={"width": 1366, "height": 820}, locale="ru-RU").new_page()
-            page.goto("https://www.google.com", wait_until="domcontentloaded", timeout=25000)
+            try:  # стартуем сразу с нужного сайта из задачи (list.am, youtube и т.п.)
+                from live_browser import _resolve_target
+                start_url = _resolve_target(goal)[0]
+            except Exception:
+                start_url = "https://www.google.com"
+            page.goto(start_url, wait_until="domcontentloaded", timeout=25000)
 
             for step in range(1, max_steps + 1):
                 with _lock:
@@ -110,6 +115,9 @@ def _run_loop(goal: str, max_steps: int):
                     f"Текст страницы (фрагмент):\n{page_text}\n\n"
                     f"Интерактивные элементы:\n{el_text}\n\n"
                     "Выбери ОДНО следующее действие. Поля thought и answer пиши ПО-РУССКИ.\n"
+                    "Правила действий: type — ТОЛЬКО в текстовые поля (input/textarea), не в кнопки. "
+                    "Чтобы искать — напечатай запрос в поле поиска и поставь enter=true. "
+                    "Если ты ещё не на нужном сайте из цели — сначала сделай goto на его адрес.\n"
                     "Если для цели нужен вход, регистрация, оплата, капча или другое действие человека — "
                     "НЕ пытайся это сделать сам: верни action=done и в answer объясни пользователю по-русски, "
                     "что именно нужно сделать (например: зарегистрироваться на сайте, войти в аккаунт).\n"
@@ -145,9 +153,13 @@ def _run_loop(goal: str, max_steps: int):
                         page.locator(f'[data-ayvia-id="{act["id"]}"]').click(timeout=6000)
                     elif action == "type" and act.get("id") is not None:
                         loc = page.locator(f'[data-ayvia-id="{act["id"]}"]')
-                        loc.fill(str(act.get("text", "")), timeout=6000)
-                        if act.get("enter"):
-                            loc.press("Enter")
+                        try:
+                            loc.fill(str(act.get("text", "")), timeout=6000)
+                            if act.get("enter"):
+                                loc.press("Enter")
+                        except Exception:
+                            # элемент не для ввода (кнопка submit и т.п.) — просто кликаем по нему
+                            loc.click(timeout=5000)
                     elif action == "scroll":
                         page.mouse.wheel(0, 700)
                     page.wait_for_timeout(1200)
