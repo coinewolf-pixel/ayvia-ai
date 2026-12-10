@@ -7,7 +7,8 @@ import os
 import httpx
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse, FileResponse
+from pathlib import Path as _Path
 from pydantic import BaseModel
 
 from ai_backend import (
@@ -174,6 +175,19 @@ def code_task_endpoint(body: CodeIn):
         raise HTTPException(502, f"не удалось собрать код: {e}")
     _credit(body.served_by, "code", 2.0, "собрал проект (zip)")
     return out
+
+@app.get("/preview/{project_id}/{file_path:path}")
+def preview_endpoint(project_id: str, file_path: str = "index.html"):
+    """Живой предпросмотр последнего сгенерированного сайта из data/last_preview/."""
+    base = _Path("data/last_preview").resolve()
+    target = (base / project_id / (file_path or "index.html")).resolve()
+    try:
+        target.relative_to(base)
+    except ValueError:
+        raise HTTPException(403, "запрещённый путь")
+    if not target.is_file():
+        raise HTTPException(404, "предпросмотр не найден")
+    return FileResponse(str(target))
 
 @app.post("/tts")
 def tts_endpoint(body: TtsIn):

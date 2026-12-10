@@ -7,30 +7,47 @@ Ayvia AI — режим «Задача → код → zip».
 """
 from __future__ import annotations
 import _env  # noqa: загружает .env
+import ast
 import os
 import base64
 import io
 import json
 import re
+import shutil
 import zipfile
+from pathlib import Path
 
 from openai import OpenAI
 
 from ai_backend import CONFIG, chat
 
+PREVIEW_DIR = Path("data/last_preview")
+
 CODER_SYSTEM = (
-    "Ты — Ayvia Coder, старший инженер и дизайнер. Тебе дают задачу — ты СРАЗУ "
+    "Ты — Ayvia Coder, старший инженер и UI/UX-дизайнер. Тебе дают задачу — ты СРАЗУ "
     "отдаёшь готовый проект целиком, без вопросов и без пошаговых объяснений.\n"
-    "Правила:\n"
-    "- Если это сайт, лендинг или веб-страница — делай ОДИН самодостаточный index.html "
-    "(HTML, CSS и JS внутри одного файла), который работает сразу при открытии в браузере, "
-    "БЕЗ сервера и без npm — если бэкенд не требуется явно.\n"
-    "- Дизайн современный и аккуратный: хорошая типографика, отступы, адаптив под телефон, "
-    "приятные цвета, плавные hover-эффекты. Без тяжёлых зависимостей (максимум CDN).\n"
-    "- Код полный и рабочий, без заглушек и без «...».\n"
-    "- Если это приложение, CRM, бот или система — делай НЕСКОЛЬКО файлов с нормальной "
-    "структурой и рабочим бэкендом (Python/FastAPI или Node), а не один файл-заглушку.\n"
-    "Формат ответа — СТРОГО такой, без markdown-ограждений и без лишнего текста.\n"
+    "ОБЩИЕ ПРАВИЛА:\n"
+    "- Код полный и рабочий, без заглушек, без «...», без TODO.\n"
+    "- Сайт/лендинг/веб-страница — ОДИН самодостаточный index.html (HTML + CSS + JS в одном файле), "
+    "работает сразу при открытии в браузере, без сервера и без npm.\n"
+    "- Приложение/CRM/бот/система — НЕСКОЛЬКО файлов с нормальной структурой и рабочим бэкендом "
+    "(Python/FastAPI или Node), а не один файл-заглушка.\n"
+    "\n"
+    "ДИЗАЙН-СТАНДАРТ ДЛЯ САЙТОВ (обязательно, уровень топовых продуктов):\n"
+    "- Подключай современный стек через CDN:\n"
+    "  * Tailwind CSS: <script src=\"https://cdn.tailwindcss.com\"></script>\n"
+    "  * Иконки Lucide: <script src=\"https://unpkg.com/lucide@latest\"></script> и вызови lucide.createIcons() в конце.\n"
+    "  * Шрифты Google Fonts Inter и Manrope (через <link>): Manrope для заголовков, Inter для текста.\n"
+    "- Запрещён примитивный дизайн. Требуется:\n"
+    "  * адаптивная сетка (Bento Grid / Flexbox / CSS grid), корректная на телефоне и десктопе;\n"
+    "  * премиальная палитра (тёмная или светлая) с контрастными акцентами;\n"
+    "  * плавные hover-переходы (transition), мягкие границы карточек (border border-white/10), тени, скругления;\n"
+    "  * реальные осмысленные тексты НА ЯЗЫКЕ ПОЛЬЗОВАТЕЛЯ — никакого Lorem Ipsum;\n"
+    "  * рабочий интерактив на чистом JS: мобильное меню (бургер), модальные окна, плавный скролл по якорям, "
+    "а также калькулятор/форма, если это уместно по задаче.\n"
+    "- Структура лендинга: шапка с навигацией, hero с заголовком и CTA, секции (преимущества/услуги/цены/отзывы/FAQ), футер.\n"
+    "\n"
+    "ФОРМАТ ОТВЕТА — СТРОГО такой, без markdown-ограждений и без лишнего текста.\n"
     "Сначала две строки:\n"
     "PROJECT: короткое-имя-латиницей\n"
     "NOTE: что это и как открыть/запустить (1-2 строки по-русски)\n"
@@ -137,6 +154,69 @@ def _normalize_files(data: dict) -> list[tuple[str, str]]:
     return out
 
 
+def _check_files(files: list[tuple[str, str]]) -> list[str]:
+    """Проверка качества перед сборкой: синтаксис Python (ast) и базовая структура HTML."""
+    errors: list[str] = []
+    for name, content in files:
+        low = (name or "").lower()
+        if low.endswith(".py"):
+            try:
+                ast.parse(content)
+            except SyntaxError as e:
+                errors.append(f"{name}: синтаксическая ошибка Python — {e.msg} (строка {e.lineno})")
+        elif low.endswith((".html", ".htm")):
+            c = (content or "").lower()
+            if "<!doctype html>" not in c:
+                errors.append(f"{name}: нет <!DOCTYPE html>")
+            if "</html>" not in c:
+                errors.append(f"{name}: нет закрывающего </html>")
+            if c.count("<script") != c.count("</script>"):
+                errors.append(f"{name}: незакрытый тег <script>")
+            if c.count("<style") != c.count("</style>"):
+                errors.append(f"{name}: незакрытый тег <style>")
+    return errors
+
+
+def _auto_fix(client, model: str, files: list[tuple[str, str]], errors: list[str]):
+    """Отправляем ошибки обратно модели и просим вернуть исправленный проект целиком."""
+    dump = "\n".join(f"---FILE: {n}---\n{c}" for n, c in files)
+    fix_prompt = (
+        "В сгенерированном проекте есть ошибки. Исправь их и верни ВЕСЬ проект заново "
+        "в том же формате (PROJECT/NOTE/---FILE: ...---), без markdown и без пояснений.\n\n"
+        "Ошибки:\n- " + "\n- ".join(errors) + "\n\nПроект:\n" + dump
+    )
+    try:
+        resp = client.chat.completions.create(
+            model=model,
+            messages=[{"role": "system", "content": CODER_SYSTEM},
+                      {"role": "user", "content": fix_prompt}],
+            temperature=0.2)
+        raw = resp.choices[0].message.content or ""
+        _, _, fixed = _parse_marker(raw)
+        return fixed or None
+    except Exception:
+        return None
+
+
+def _write_preview(project: str, files: list[tuple[str, str]]) -> str | None:
+    """Сохраняет сайт в data/last_preview/<project>/ для живого предпросмотра.
+    Возвращает URL предпросмотра, если есть index.html."""
+    if not any((n or "").lower().endswith(("index.html", "index.htm")) for n, _ in files):
+        return None
+    try:
+        dest = PREVIEW_DIR / project
+        if dest.exists():
+            shutil.rmtree(dest, ignore_errors=True)
+        for name, content in files:
+            safe = str(name or "file.txt").lstrip("/").replace("..", "_")
+            fp = dest / safe
+            fp.parent.mkdir(parents=True, exist_ok=True)
+            fp.write_text(str(content or ""), encoding="utf-8")
+        return f"/preview/{project}/index.html"
+    except Exception:
+        return None
+
+
 def build_zip(task: str, context: list[dict] | None = None) -> dict:
     client = OpenAI(base_url=CONFIG["base_url"], api_key=CONFIG["api_key"])
     msgs = [{"role": "system", "content": CODER_SYSTEM}]
@@ -147,8 +227,8 @@ def build_zip(task: str, context: list[dict] | None = None) -> dict:
         if role in ("user", "assistant") and isinstance(c, str) and c.strip():
             msgs.append({"role": role, "content": c[:2000]})
     msgs.append({"role": "user", "content": task})
-    resp = client.chat.completions.create(
-        model=os.getenv("CODER_MODEL", CONFIG["model"]), messages=msgs, temperature=0.3)
+    model = os.getenv("CODER_MODEL", CONFIG["model"])
+    resp = client.chat.completions.create(model=model, messages=msgs, temperature=0.3)
     raw = resp.choices[0].message.content or ""
 
     fallback = False
@@ -168,8 +248,17 @@ def build_zip(task: str, context: list[dict] | None = None) -> dict:
         fallback = True
         files = [("ОТВЕТ.md", raw)]
 
+    # проверка качества (ast для .py, структура .html) + один раунд автофикса моделью
+    if not fallback:
+        errors = _check_files(files)
+        if errors:
+            fixed = _auto_fix(client, model, files, errors)
+            if fixed and len(_check_files(fixed)) < len(errors):
+                files = fixed
+
     project = re.sub(r"[^a-zA-Z0-9._-]", "-", str(project or "ayvia-code"))[:40] or "ayvia-code"
     note = str(note or "Готовый проект.")
+    preview_url = _write_preview(project, files) if not fallback else None
 
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
@@ -184,5 +273,6 @@ def build_zip(task: str, context: list[dict] | None = None) -> dict:
         "zip_name": f"{project}.zip",
         "zip_b64": base64.b64encode(buf.getvalue()).decode(),
         "fallback": fallback,
+        "preview_url": preview_url,
         "text": raw if fallback else None,
     }

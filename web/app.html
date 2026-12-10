@@ -377,7 +377,10 @@ function showCode(b,d){b.innerHTML="";
   const note=document.createElement("div");note.style.whiteSpace="pre-wrap";
   note.textContent=(d.note||"Готово.")+"\n\nФайлы в архиве:\n"+(d.files||[]).map(f=>"• "+f).join("\n");b.appendChild(note);
   const a=document.createElement("a");a.href="data:application/zip;base64,"+d.zip_b64;a.download=d.zip_name||"ayvia-code.zip";
-  a.textContent="⬇  Скачать "+(d.zip_name||"код.zip");a.style.cssText=GOLDBTN;b.appendChild(a);b.scrollIntoView({block:"end"});}
+  a.textContent="⬇  Скачать "+(d.zip_name||"код.zip");a.style.cssText=GOLDBTN;b.appendChild(a);
+  if(d.preview_url){const pv=document.createElement("a");pv.href=(API||"")+d.preview_url;pv.target="_blank";pv.rel="noopener";
+    pv.textContent="👁️  Открыть живой сайт";pv.style.cssText=GOLDBTN+";margin-left:8px;background:#1e222d;color:#f5c84b;border:1px solid #f5c84b55;";b.appendChild(pv);}
+  b.scrollIntoView({block:"end"});}
 function showImage(b,d){b.innerHTML=TYP+' генерирую изображение…';
   const src=d.image_b64?("data:"+(d.mime||"image/jpeg")+";base64,"+d.image_b64):d.url;
   const im=new Image();

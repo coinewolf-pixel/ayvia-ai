@@ -17,3 +17,4 @@ models/
 *.pt
 *.pth
 *.gguf
+data/last_preview/
