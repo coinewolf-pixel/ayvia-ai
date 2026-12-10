@@ -23,8 +23,8 @@ _RE_URL = re.compile(r"(?:https?://)?(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}(?:/[^\s]*)
 _RE_GITHUB = re.compile(r"\b(github|гитхаб|коммит|commit|пуш|push|репозитор|опубликуй в гит|publikuy)\b", re.I)
 _RE_CODE = re.compile(r"\b(zip|sajt|sayt|site|lending|landing|prilojen|veb|webapp|skript|script|programm|igr|bot)", re.I)
 _RE_IMG = re.compile(
-    r"\b(narisu|kartink|foto|izobrajen|logotip|risunok|sazday|saazday|sdelay|delay|delai|dely|narisuy|golaya|goluy|goly|naked|nude|нарисуй|создай|картинк)"
-    r"|\bart\b", re.I)
+    r"\b(narisu|kartink|foto|izobrajen|logotip|risunok|sazday|saazday|sdelay|delay|delai|dely|narisuy|golaya|goluy|goly|naked|nude|нарисуй|создай|картинк|generiuy|generiruy|generir|genereir|sgen|naris)"
+    r"|\bart\b|\bfoto\b", re.I)
 _RE_SEARCH = re.compile(
     r"\b(naydi|naidi|najdi|poisk|poishi|poisch|zagugli|gugli|pogugli|novosti|pogoda)\b"
     r"|\bkurs\b|найди|найти|поищ|погугл|поиск|новост|погода|в интернете|курс доллара", re.I)
