@@ -25,6 +25,7 @@ from reader import answer_from_url
 from coder import build_zip
 from media import generate_image, make_slides
 from websearch import answer_web
+from router import classify
 
 CHAIN_URL = os.getenv("AYVIA_CHAIN_URL", "http://localhost:8167")
 ADMIN_KEY = os.getenv("AYVIA_ADMIN_KEY", "")
@@ -55,6 +56,11 @@ class ChatIn(BaseModel):
 
 class CodeIn(BaseModel):
     task: str
+    served_by: str | None = None
+
+
+class AssistIn(BaseModel):
+    messages: list[dict]
     served_by: str | None = None
 
 
@@ -163,6 +169,47 @@ def slides_endpoint(body: SlidesIn):
         raise HTTPException(502, f"не удалось собрать презентацию: {e}")
     _credit(body.served_by, "slides", 2.0, "сделал презентацию")
     return out
+
+
+def _last_user_text(messages: list[dict]) -> str:
+    for m in reversed(messages):
+        if m.get("role") == "user":
+            c = m.get("content")
+            if isinstance(c, str):
+                return c
+            if isinstance(c, list):
+                for p in c:
+                    if isinstance(p, dict) and p.get("type") == "text":
+                        return p.get("text", "")
+    return ""
+
+
+@app.post("/assistant")
+def assistant_endpoint(body: AssistIn):
+    """Умный вход: сам понимает намерение и делает нужное (чат/код/картинка/поиск/слайды)."""
+    text = _last_user_text(body.messages)
+    intent = classify(text)
+    try:
+        if intent == "code":
+            out = build_zip(text); out["type"] = "code"
+            _credit(body.served_by, "code", 2.0, "код/zip"); return out
+        if intent == "image":
+            out = generate_image(text); out["type"] = "image"
+            _credit(body.served_by, "image", 1.0, "картинка"); return out
+        if intent == "search":
+            out = answer_web(text); out["type"] = "search"
+            _credit(body.served_by, "search", 1.0, "поиск"); return out
+        if intent == "slides":
+            out = make_slides(text); out["type"] = "slides"
+            _credit(body.served_by, "slides", 2.0, "презентация"); return out
+    except Exception:
+        pass  # действие не удалось — отвечаем обычным чатом ниже
+    try:
+        answer = chat(body.messages)
+    except Exception as e:
+        raise HTTPException(502, f"ошибка модели: {e}")
+    _credit(body.served_by, "inference", 1.0, "чат")
+    return {"type": "chat", "answer": answer}
 
 
 @app.post("/ask_law")

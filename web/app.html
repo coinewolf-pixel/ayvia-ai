@@ -215,33 +215,38 @@ function openChat(id){const c=loadChats().find(x=>x.id===id);if(!c)return;chatId
 function newChat(){saveChat();history=[];chatId=null;$("messages").innerHTML="";$("messages").style.display="none";$("dash").style.display="block";$("input").value="";renderHist()}
 function toggleHist(){$("histHead").classList.toggle('closed');$("histList").classList.toggle('closed')}
 
+const TYP='<span class="typing"><span></span><span></span><span></span></span>';
+function noServer(){if(!API){const s=prompt("Чат не нашёл сервер. Вставь адрес сервера (туннель), например https://xxx.trycloudflare.com");if(s){localStorage.setItem('ayvia_api',s.replace(/\/+$/,''));location.reload();return true;}}return false;}
+
 async function send(){const inp=$("input");const text=inp.value.trim();if(!text&&!pendingImg)return;
-  if(!pendingImg){
-    if(/^(\/code\b|код:|напиши код|сделай (программу|скрипт|приложение|бота)|собери проект)/i.test(text)){
-      inp.value="";grow(inp);return codeTask(text.replace(/^\/code\s*/i,'').replace(/^код:\s*/i,''));}
-    if(/^(нарисуй|картинк|изображени|рисунок|сгенерируй (фото|картинк)|сделай картинк)/i.test(text)){
-      inp.value="";grow(inp);return imageGen(text);}
-    if(/^(найди|поиск|поищи|загугли|что нового|последние новости|новости о)/i.test(text)){
-      inp.value="";grow(inp);return webSearch(text.replace(/^(найди|поиск|поищи|загугли)\s*/i,''));}
-    if(/^(презентац|слайд|сделай презентац)/i.test(text)){
-      inp.value="";grow(inp);return slidesGen(text);}
-  }
   const img=pendingImg;bubble("me",text,img);inp.value="";grow(inp);cp();
-  let content;if(img){content=[{type:"text",text:text||"Опиши это фото"},{type:"image_url",image_url:{url:img}}]}else{content=text}
-  history.push({role:"user",content});
-  const b=bubble("ai","");b.innerHTML='<span class="typing"><span></span><span></span><span></span></span>';
-  try{const r=await fetch(API+"/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({messages:history})});
+  // фото — обычный чат (зрение)
+  if(img){const content=[{type:"text",text:text||"Опиши это фото"},{type:"image_url",image_url:{url:img}}];
+    history.push({role:"user",content});
+    const b=bubble("ai","");b.innerHTML=TYP;
+    try{const r=await fetch(API+"/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({messages:history})});
+      const d=await r.json();
+      if(!r.ok){history.pop();b.textContent=(d.detail&&/multimodal/i.test(d.detail))?"Эта модель пока не понимает фото. Пиши текстом — отвечу на всё. (Модель со зрением включается в админке.)":"Ошибка: "+(d.detail||"модель недоступна");}
+      else{const a=d.answer||"Пустой ответ.";b.textContent=a;history.push({role:"assistant",content:a});saveChat();if(spoken){speak(a);spoken=false;}}}
+    catch(e){history.pop();if(noServer())return;b.textContent="Не удалось связаться с ИИ.";}
+    b.scrollIntoView({block:"end"});return;}
+  // текст — умный ассистент сам решает: ответить, собрать код, нарисовать, найти, презентация
+  history.push({role:"user",content:text});
+  const b=bubble("ai","");b.innerHTML=TYP;
+  try{
+    const r=await fetch(API+"/assistant",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({messages:history})});
     const d=await r.json();
-    if(!r.ok){history.pop();
-      b.textContent=(d.detail&&/multimodal/i.test(d.detail))
-        ?"Эта модель пока не понимает фото. Пиши текстом — отвечу на всё. (Включить фото можно в админке, выбрав модель со зрением.)"
-        :"Ошибка: "+(d.detail||"модель недоступна");}
-    else{const a=d.answer||"Пустой ответ.";b.textContent=a;history.push({role:"assistant",content:a});saveChat();if(spoken){speak(a);spoken=false;}}}
-  catch(e){history.pop();
-    if(!API){const s=prompt("Чат не нашёл сервер. Вставь адрес своего сервера (туннель), например https://xxx.trycloudflare.com");
-      if(s){localStorage.setItem('ayvia_api',s.replace(/\/+$/,''));location.reload();return;}}
-    b.textContent="Не удалось связаться с ИИ. Проверь адрес сервера и что он запущен."}
-  b.scrollIntoView({block:"end"})}
+    if(!r.ok){history.pop();if(noServer())return;b.textContent="Ошибка: "+(d.detail||"сервер недоступен");return;}
+    const t=d.type||"chat";
+    if(t==="chat"){const a=d.answer||"Пустой ответ.";b.textContent=a;history.push({role:"assistant",content:a});saveChat();if(spoken){speak(a);spoken=false;}}
+    else{history.pop();
+      if(t==="code")showCode(b,d);
+      else if(t==="image")showImage(b,d);
+      else if(t==="search")showSearch(b,d);
+      else if(t==="slides")showSlides(b,d);
+      else b.textContent=d.answer||"Готово.";}
+  }catch(e){history.pop();if(noServer())return;b.textContent="Не удалось связаться с ИИ. Проверь адрес сервера.";}
+  b.scrollIntoView({block:"end"});}
 
 /* Задача → код → zip */
 async function codeTask(pre){
@@ -331,6 +336,27 @@ async function slidesGen(pre){
     b.scrollIntoView({block:"end"});
   }catch(e){b.textContent="Не удалось связаться с сервером."}
 }
+
+/* отрисовка результатов (общая для чипов и умного ассистента) */
+function showCode(b,d){b.innerHTML="";
+  const note=document.createElement("div");note.style.whiteSpace="pre-wrap";
+  note.textContent=(d.note||"Готово.")+"\n\nФайлы в архиве:\n"+(d.files||[]).map(f=>"• "+f).join("\n");b.appendChild(note);
+  const a=document.createElement("a");a.href="data:application/zip;base64,"+d.zip_b64;a.download=d.zip_name||"ayvia-code.zip";
+  a.textContent="⬇  Скачать "+(d.zip_name||"код.zip");a.style.cssText=GOLDBTN;b.appendChild(a);b.scrollIntoView({block:"end"});}
+function showImage(b,d){b.innerHTML=TYP+' генерирую изображение…';
+  const im=new Image();
+  im.onload=()=>{b.innerHTML="";im.style.cssText="max-width:100%;border-radius:14px;display:block";b.appendChild(im);
+    const a=document.createElement("a");a.href=d.url;a.download="ayvia-image.jpg";a.textContent="⬇ Скачать";a.style.cssText=GOLDBTN;a.target="_blank";a.rel="noopener";b.appendChild(a);b.scrollIntoView({block:"end"});};
+  im.onerror=()=>{b.textContent="Картинка не загрузилась. Попробуй ещё раз.";};im.src=d.url;}
+function showSearch(b,d){b.innerHTML="";
+  const ans=document.createElement("div");ans.style.whiteSpace="pre-wrap";ans.textContent=d.answer||"";b.appendChild(ans);
+  if((d.sources||[]).length){const src=document.createElement("div");src.style.cssText="margin-top:12px;font-size:14px;opacity:.9";
+    src.innerHTML="<b>Источники:</b><br>"+d.sources.map(s=>'🔗 <a href="'+esc(s.url)+'" target="_blank" rel="noopener" style="color:#f5c84b">'+esc(s.title||s.url)+'</a>').join("<br>");b.appendChild(src);}
+  b.scrollIntoView({block:"end"});}
+function showSlides(b,d){const htmlStr=atob(d.html_b64);const blob=new Blob([htmlStr],{type:"text/html"});const bu=URL.createObjectURL(blob);
+  b.innerHTML="";const note=document.createElement("div");note.textContent="Готово: «"+(d.title||"")+"» — "+(d.count||0)+" слайдов.";b.appendChild(note);
+  const open=document.createElement("a");open.href=bu;open.target="_blank";open.rel="noopener";open.textContent="▶ Открыть";open.style.cssText=GOLDBTN;b.appendChild(open);
+  const dl=document.createElement("a");dl.href=bu;dl.download=d.file_name||"presentation.html";dl.textContent="⬇ Скачать";dl.style.cssText=GOLDBTN;b.appendChild(dl);b.scrollIntoView({block:"end"});}
 
 function micOn(on){const m=$("micBtn");if(m)m.classList.toggle("rec",on)}
 function startVoice(){const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
