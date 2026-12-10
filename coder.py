@@ -15,7 +15,7 @@ import zipfile
 
 from openai import OpenAI
 
-from ai_backend import CONFIG
+from ai_backend import CONFIG, chat
 
 CODER_SYSTEM = (
     "Ты — Ayvia Coder, старший инженер и дизайнер. Тебе дают задачу — ты СРАЗУ "
@@ -27,12 +27,29 @@ CODER_SYSTEM = (
     "- Дизайн современный и аккуратный: хорошая типографика, отступы, адаптив под телефон, "
     "приятные цвета, плавные hover-эффекты. Без тяжёлых зависимостей (максимум CDN).\n"
     "- Код полный и рабочий, без заглушек и без «...».\n"
+    "- Если это приложение, CRM, бот или система — делай НЕСКОЛЬКО файлов с нормальной "
+    "структурой и рабочим бэкендом (Python/FastAPI или Node), а не один файл-заглушку.\n"
     "Отвечай СТРОГО одним JSON-объектом, без markdown и без текста вокруг, в формате:\n"
     '{"project":"короткое-имя-латиницей",'
     '"note":"что это и как открыть/запустить, 2-4 строки по-русски",'
     '"files":[{"path":"index.html","content":"полный код файла"}]}\n'
     "Обязательно добавь README.md с краткой инструкцией."
 )
+
+# Для крупных проектов — сначала предложить варианты (качество важнее скорости).
+PLAN_SYSTEM = (
+    "Ты — ИИ-архитектор. Пользователь хочет большой проект (CRM, бот, систему, приложение). "
+    "Не пиши код сейчас. Коротко предложи 2-3 ВАРИАНТА реализации — от простого к продвинутому — "
+    "и для каждого перечисли ключевые функции (3-5 пунктов). "
+    "В конце попроси выбрать: «Напиши: собери вариант 1 (или 2, 3) — и я соберу готовый проект в zip». "
+    "Отвечай по-русски, кратко и по делу, без воды."
+)
+
+
+def propose(task: str) -> str:
+    """Предложить варианты реализации для крупного проекта (без кода)."""
+    return chat([{"role": "system", "content": PLAN_SYSTEM},
+                 {"role": "user", "content": task}], max_tokens=900, temperature=0.5)
 
 
 def _extract_json(text: str) -> dict:
@@ -60,14 +77,18 @@ def _extract_json(text: str) -> dict:
     raise ValueError("модель не вернула корректный JSON")
 
 
-def build_zip(task: str) -> dict:
+def build_zip(task: str, context: list[dict] | None = None) -> dict:
     client = OpenAI(base_url=CONFIG["base_url"], api_key=CONFIG["api_key"])
+    msgs = [{"role": "system", "content": CODER_SYSTEM}]
+    # недавний диалог как контекст — чтобы понимать «собери вариант 2» и т.п.
+    for m in (context or [])[-6:]:
+        role = m.get("role")
+        c = m.get("content")
+        if role in ("user", "assistant") and isinstance(c, str) and c.strip():
+            msgs.append({"role": role, "content": c[:2000]})
+    msgs.append({"role": "user", "content": task})
     resp = client.chat.completions.create(
-        model=CONFIG["model"],
-        messages=[{"role": "system", "content": CODER_SYSTEM},
-                  {"role": "user", "content": task}],
-        temperature=0.3,
-    )
+        model=CONFIG["model"], messages=msgs, temperature=0.3)
     raw = resp.choices[0].message.content or ""
 
     try:

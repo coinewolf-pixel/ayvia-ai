@@ -26,7 +26,8 @@ from reader import answer_from_url
 from coder import build_zip
 from media import generate_image, make_slides
 from websearch import answer_web
-from router import classify
+from router import classify, is_big_project, is_build_cmd
+from coder import propose
 
 CHAIN_URL = os.getenv("AYVIA_CHAIN_URL", "http://localhost:8167")
 ADMIN_KEY = os.getenv("AYVIA_ADMIN_KEY", "")
@@ -219,7 +220,11 @@ def assistant_endpoint(body: AssistIn):
     intent = classify(text)
     try:
         if intent == "code":
-            out = build_zip(text); out["type"] = "code"
+            # крупный проект (CRM/бот/система) без явной команды «собери» → сначала варианты
+            if is_big_project(text) and not is_build_cmd(text):
+                _credit(body.served_by, "plan", 1.0, "план проекта")
+                return {"type": "chat", "answer": propose(text)}
+            out = build_zip(text, context=body.messages[:-1]); out["type"] = "code"
             _credit(body.served_by, "code", 2.0, "код/zip"); return out
         if intent == "image":
             out = generate_image(text); out["type"] = "image"

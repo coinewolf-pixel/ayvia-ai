@@ -43,6 +43,22 @@ _RE_SEARCH = re.compile(r"\b(naydi|naidi|poisk|poishi|poisch|zagugli|gugli|novos
 _RE_SLIDES = re.compile(r"\b(prezentac|prezintac|slayd|slide)", re.I)
 
 
+_RE_BIG = re.compile(
+    r"\b(crm|erp|saas|bot|бот|sistem|систем|platform|платформ|marketplace|marketplejs|"
+    r"magazin|магазин|soc|соцсет|dashboard|panel|панел|prilojen|приложен|servis|сервис|"
+    r"birj|бирж|igr|игр)", re.I)
+_RE_BUILD = re.compile(
+    r"\b(sobery|собери|soberi|sdelay variant|делай|build|generiruy|генери|variant|вариант|go)\b", re.I)
+
+
+def is_big_project(text: str) -> bool:
+    return bool(_RE_BIG.search(text or ""))
+
+
+def is_build_cmd(text: str) -> bool:
+    return bool(_RE_BUILD.search(text or ""))
+
+
 def classify(text: str) -> str:
     t = (text or "").strip()
     if not t:
@@ -57,7 +73,7 @@ def classify(text: str) -> str:
         return "slides"
     if _RE_SEARCH.search(low):
         return "search"
-    if _RE_CODE.search(low):
+    if _RE_CODE.search(low) or is_build_cmd(low) or is_big_project(low):
         return "code"
     # иначе — спрашиваем модель
     try:
