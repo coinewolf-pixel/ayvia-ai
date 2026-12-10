@@ -64,7 +64,7 @@ def _img2img_workflow(ckpt: str, prompt: str, image_name: str, seed: int, steps:
     }
 
 
-def generate(prompt: str, width: int = 768, height: int = 768, steps: int = 20,
+def generate(prompt: str, width: int = 512, height: int = 512, steps: int = 15,
              timeout_s: int = 600) -> dict | None:
     try:
         with httpx.Client(timeout=30) as client:
