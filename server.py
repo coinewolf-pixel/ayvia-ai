@@ -22,6 +22,7 @@ from pydantic import BaseModel
 from ai_backend import chat, get_config, set_config
 from laws import ask_constitution
 from reader import answer_from_url
+from coder import build_zip
 
 CHAIN_URL = os.getenv("AYVIA_CHAIN_URL", "http://localhost:8167")
 ADMIN_KEY = os.getenv("AYVIA_ADMIN_KEY", "")
@@ -40,12 +41,18 @@ def _admin(key: str):
 @app.get("/")
 def root():
     return {"service": "Ayvia AI", "status": "ok",
-            "endpoints": ["/chat", "/ask_law", "/read", "/balance/{id}",
-                          "/ledger", "/stats", "/admin/model", "/docs"]}
+            "endpoints": ["/chat", "/code_task", "/ask_law", "/read",
+                          "/balance/{id}", "/ledger", "/stats",
+                          "/admin/model", "/docs"]}
 
 
 class ChatIn(BaseModel):
     messages: list[dict]
+    served_by: str | None = None
+
+
+class CodeIn(BaseModel):
+    task: str
     served_by: str | None = None
 
 
@@ -79,6 +86,23 @@ def chat_endpoint(body: ChatIn):
         except Exception:
             pass
     return {"answer": answer}
+
+
+@app.post("/code_task")
+def code_task_endpoint(body: CodeIn):
+    """Ayvia AI выполняет задачу на код и собирает готовый проект в zip."""
+    try:
+        out = build_zip(body.task)
+    except Exception as e:
+        raise HTTPException(502, f"не удалось собрать код: {e}")
+    if body.served_by:
+        try:
+            httpx.post(f"{CHAIN_URL}/work", timeout=10, json={
+                "worker_id": body.served_by, "work_type": "code",
+                "units": 2.0, "detail": "собрал проект (zip)"})
+        except Exception:
+            pass
+    return out
 
 
 @app.post("/ask_law")
