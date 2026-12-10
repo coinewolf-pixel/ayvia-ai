@@ -9,6 +9,7 @@ Ayvia Live Browser — визуальный браузер-агент (Playwrigh
 """
 import base64
 import re
+import urllib.parse
 from pathlib import Path
 
 from fastapi import APIRouter
@@ -19,16 +20,58 @@ SCREEN_PATH = Path("data/agent_screen.jpg")
 SCREEN_PATH.parent.mkdir(parents=True, exist_ok=True)
 
 
+DEFAULT_GOAL = "Изучи сайт, его структуру, дизайн и основные функции"
+
+
 class BrowseActionIn(BaseModel):
     url: str
-    goal: str = "Изучи сайт, его структуру, дизайн и основные функции"
+    goal: str = DEFAULT_GOAL
+
+
+# известные сервисы: слово (транслит / рус / англ) -> URL
+_SERVICE_MAP = {
+    "youtube": "https://www.youtube.com",
+    "yutub": "https://www.youtube.com",
+    "ютуб": "https://www.youtube.com",
+    "google": "https://www.google.com",
+    "гугл": "https://www.google.com",
+    "github": "https://github.com",
+    "гитхаб": "https://github.com",
+    "wikipedia": "https://ru.wikipedia.org",
+    "википед": "https://ru.wikipedia.org",
+    "wiki": "https://ru.wikipedia.org",
+}
+# явный домен вида example.com или youtube.com/watch?v=...
+_DOMAIN_RE = re.compile(r"((?:[a-z0-9-]+\.)+[a-z]{2,})(/[^\s]*)?", re.I)
+
+
+def _resolve_target(raw: str) -> tuple[str, str]:
+    """Превращает ввод (готовый URL или живую команду) в (url, доп.цель).
+    Никогда не падает на фразе: если ни домена, ни известного сайта нет —
+    открывает поиск DuckDuckGo по запросу, а не ERR_INVALID_URL."""
+    u = (raw or "").strip()
+    if not u:
+        return "https://www.google.com", ""
+    # 1. уже готовый URL — отдаём как есть
+    if u.startswith(("http://", "https://")):
+        return u, ""
+    low = u.lower()
+    # 2. явный домен прямо в строке (example.com, youtube.com/watch...)
+    m = _DOMAIN_RE.search(low)
+    if m:
+        return "https://" + m.group(1) + (m.group(2) or ""), ""
+    # 3. известный сервис по слову (ютуб/yutub/youtube, гугл/google, github...)
+    for key, site in _SERVICE_MAP.items():
+        if key in low:
+            rest = re.sub(r"\s+", " ", low.replace(key, " ")).strip()
+            return site, rest
+    # 4. ни домена, ни известного сайта — ищем запрос в поиске
+    return "https://duckduckgo.com/?q=" + urllib.parse.quote_plus(u), ""
 
 
 def _normalize_url(raw: str) -> str:
-    u = (raw or "").strip()
-    if not u.startswith(("http://", "https://")):
-        u = "https://" + u
-    return u
+    """Совместимость: вернуть только URL без доп.цели."""
+    return _resolve_target(raw)[0]
 
 
 def run_visual_agent(url: str, goal: str) -> dict:
@@ -38,7 +81,9 @@ def run_visual_agent(url: str, goal: str) -> dict:
     except Exception:
         return {"ok": False, "error": "Playwright не установлен. На сервере: "
                                       "pip install playwright && playwright install chromium"}
-    target = _normalize_url(url)
+    target, extra = _resolve_target(url)
+    if extra and (not goal or goal == DEFAULT_GOAL):
+        goal = extra
     steps: list[dict] = []
     full_text = ""
     title = ""
@@ -68,7 +113,7 @@ def run_visual_agent(url: str, goal: str) -> dict:
     except Exception as e:
         return {"ok": False, "error": f"не удалось открыть сайт: {e}"}
     clean_text = re.sub(r"\n{3,}", "\n\n", full_text).strip()[:8000]
-    return {"ok": True, "url": target, "title": title,
+    return {"ok": True, "url": target, "title": title, "goal": goal,
             "steps": steps, "links": links, "text": clean_text}
 
 
@@ -94,7 +139,10 @@ def run_agent_task(url: str, goal: str, max_steps: int = 4) -> dict:
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True, args=["--no-sandbox", "--disable-dev-shm-usage"])
             page = browser.new_context(viewport={"width": 1366, "height": 820}, locale="ru-RU").new_page()
-            page.goto(_normalize_url(url), wait_until="domcontentloaded", timeout=30000)
+            target, extra = _resolve_target(url)
+            if extra and not (goal or "").strip():
+                goal = extra
+            page.goto(target, wait_until="domcontentloaded", timeout=30000)
             page.wait_for_timeout(1200)
             for step in range(1, max_steps + 1):
                 els = page.evaluate("""() => {

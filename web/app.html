@@ -457,9 +457,9 @@ renderHist();
   🖥️ Экран ИИ
 </div>
 <div id="ayvia-screen-panel" style="display:none;position:fixed;top:56px;right:18px;width:440px;max-width:92vw;background:#141720;border:1px solid #2d3344;border-radius:14px;z-index:9999;box-shadow:0 12px 32px rgba(0,0,0,0.65);overflow:hidden;font-family:sans-serif;color:#e5e7eb;">
-  <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px;background:#1b1f2b;border-bottom:1px solid #2d3344;">
-    <span style="font-size:13px;font-weight:600;color:#f5c84b;">🖥️ Браузер агента Ayvia</span>
-    <span id="ayvia-screen-status" style="font-size:11px;color:#9ca3af;">Ожидание</span>
+  <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;background:#1b1f2b;border-bottom:1px solid #2d3344;">
+    <span style="font-size:13px;font-weight:600;color:#f5c84b;white-space:nowrap;flex-shrink:0;">🖥️ Браузер агента Ayvia</span>
+    <span id="ayvia-screen-status" title="Ожидание" style="font-size:11px;color:#9ca3af;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Ожидание</span>
   </div>
   <div style="padding:10px;display:flex;gap:6px;background:#161923;border-bottom:1px solid #252a38;">
     <input id="ayvia-agent-url" type="text" placeholder="Введите сайт (например: ayvia.am)" style="flex:1;background:#0f1118;border:1px solid #2d3344;border-radius:8px;padding:7px 10px;color:#fff;font-size:12px;outline:none;" />
@@ -496,17 +496,18 @@ async function runLiveBrowse() {
   if (!url) return;
   const st = document.getElementById("ayvia-screen-status");
   const stepsBox = document.getElementById("ayvia-agent-steps");
-  st.textContent = "Агент работает..."; st.style.color = "#f5c84b";
+  const setSt = (t, c) => { t = t || ""; st.title = t; st.textContent = t.length > 60 ? t.slice(0, 60) + "…" : t; st.style.color = c; };
+  setSt("Агент работает...", "#f5c84b");
   stepsBox.innerHTML = "<div>⏳ Запускаю браузер и открываю " + url + "...</div>";
   try {
     const r = await fetch("/agent/browse", {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({url})});
     const d = await r.json();
     if (d.ok) {
-      st.textContent = "Готово"; st.style.color = "#34d399";
+      setSt("Готово", "#34d399");
       stepsBox.innerHTML = (d.steps || []).map(s => "<div>✅ Шаг " + s.step + ": " + s.action + "</div>").join("");
       await pollAgentScreen();
-    } else { st.textContent = "Ошибка: "+(d.error||""); st.style.color = "#f87171"; stepsBox.innerHTML="<div>"+(d.error||"не удалось")+"</div>"; }
-  } catch (e) { st.textContent = "Ошибка сети"; st.style.color = "#f87171"; }
+    } else { setSt("Ошибка: " + (d.error || ""), "#f87171"); stepsBox.innerHTML = "<div>" + (d.error || "не удалось") + "</div>"; }
+  } catch (e) { setSt("Ошибка сети", "#f87171"); }
 }
 </script>
 </body>
