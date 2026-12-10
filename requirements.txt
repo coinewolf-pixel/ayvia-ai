@@ -5,3 +5,4 @@ httpx
 openai>=1.0.0
 aiogram>=3.0.0
 python-dotenv
+gTTS>=2.5.0

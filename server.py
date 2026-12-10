@@ -45,9 +45,10 @@ def _admin(key: str):
 @app.get("/")
 def root():
     return {"service": "Ayvia AI", "status": "ok",
-            "endpoints": ["/chat", "/code_task", "/image", "/search",
-                          "/slides", "/ask_law", "/read", "/balance/{id}",
-                          "/ledger", "/stats", "/admin/model", "/docs"]}
+            "endpoints": ["/chat", "/assistant", "/code_task", "/image",
+                          "/search", "/slides", "/tts", "/ask_law", "/read",
+                          "/balance/{id}", "/ledger", "/stats",
+                          "/admin/providers", "/docs"]}
 
 
 class ChatIn(BaseModel):
@@ -63,6 +64,11 @@ class CodeIn(BaseModel):
 class AssistIn(BaseModel):
     messages: list[dict]
     served_by: str | None = None
+
+
+class TtsIn(BaseModel):
+    text: str
+    lang: str | None = None
 
 
 class ImageIn(BaseModel):
@@ -148,6 +154,16 @@ def _credit(worker: str | None, wtype: str, units: float, detail: str):
             "worker_id": worker, "work_type": wtype, "units": units, "detail": detail})
     except Exception:
         pass
+
+
+@app.post("/tts")
+def tts_endpoint(body: TtsIn):
+    """Бесплатная озвучка ответа (mp3 в base64)."""
+    try:
+        from voice import tts
+        return tts(body.text, body.lang)
+    except Exception as e:
+        raise HTTPException(502, f"озвучка недоступна: {e}")
 
 
 @app.post("/image")

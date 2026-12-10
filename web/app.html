@@ -199,7 +199,11 @@ function parts(c){if(typeof c==='string')return{text:c,img:null};let text='',img
 function bubble(role,text,img){showChat();const m=document.createElement("div");m.className="msg "+(role==="me"?"me":"ai");
   const av=role==="me"?'<div class="av">Я</div>':'<div class="av"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l2.2 6.3L20.5 11l-6.3 2.2L12 20l-2.2-6.8L3.5 11l6.3-2.7z"/></svg></div>';
   const im=img?'<img src="'+img+'">':'';m.innerHTML=av+'<div class="bubble">'+im+esc(text)+'</div>';
-  $("messages").appendChild(m);m.scrollIntoView({block:"end"});return m.querySelector(".bubble")}
+  $("messages").appendChild(m);
+  if(role!=="me"){const sb=document.createElement("button");sb.textContent="🔊";sb.title="Озвучить";
+    sb.style.cssText="background:none;border:0;cursor:pointer;font-size:15px;opacity:.6;margin-top:4px";
+    sb.onclick=()=>{const bb=m.querySelector(".bubble");speak(bb?bb.textContent:"")};m.appendChild(sb);}
+  m.scrollIntoView({block:"end"});return m.querySelector(".bubble")}
 
 /* история (localStorage) */
 function loadChats(){try{return JSON.parse(localStorage.getItem('ayvia_chats')||'[]')}catch(e){return[]}}
@@ -365,7 +369,15 @@ function startVoice(){const SR=window.SpeechRecognition||window.webkitSpeechReco
   recog=new SR();recog.lang="ru-RU";recog.interimResults=false;micOn(true);
   recog.onresult=e=>{$("input").value=e.results[0][0].transcript;spoken=true;send();};
   recog.onerror=()=>{micOn(false);recog=null};recog.onend=()=>{micOn(false);recog=null};recog.start()}
-function speak(t){try{if(!window.speechSynthesis)return;const u=new SpeechSynthesisUtterance(t);u.lang="ru-RU";speechSynthesis.cancel();speechSynthesis.speak(u)}catch(e){}}
+let _audio=null;
+async function speak(t){t=(t||"").trim();if(!t)return;
+  try{
+    const r=await fetch(API+"/tts",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({text:t})});
+    if(r.ok){const d=await r.json();if(_audio){try{_audio.pause()}catch(e){}}
+      _audio=new Audio("data:"+(d.mime||"audio/mpeg")+";base64,"+d.audio_b64);_audio.play();return;}
+  }catch(e){}
+  // запасной вариант — встроенный голос браузера
+  try{if(window.speechSynthesis){const u=new SpeechSynthesisUtterance(t);u.lang="ru-RU";speechSynthesis.cancel();speechSynthesis.speak(u)}}catch(e){}}
 
 async function webAsk(){const t=$("input").value.trim();
   const m=t.match(/https?:\/\/\S+/);
