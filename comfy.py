@@ -7,10 +7,12 @@ Ayvia ComfyUI — локальная генерация картинок чер�
 недоступен или долго не отвечает — вернёт None, и вызывающий откатится на Pollinations.
 """
 import base64
+import io
 import random
 import time
 
 import httpx
+from PIL import Image
 
 COMFY_URL = "http://127.0.0.1:8188"
 
@@ -46,6 +48,22 @@ def _workflow(ckpt: str, prompt: str, seed: int, w: int, h: int, steps: int) -> 
     }
 
 
+def _img2img_workflow(ckpt: str, prompt: str, image_name: str, seed: int, steps: int, denoise: float = 0.65) -> dict:
+    return {
+        "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": ckpt}},
+        "2": {"class_type": "LoadImage", "inputs": {"image": image_name}},
+        "3": {"class_type": "VAEEncode", "inputs": {"pixels": ["2", 0], "vae": ["1", 2]}},
+        "4": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["1", 1]}},
+        "5": {"class_type": "CLIPTextEncode", "inputs": {"text": "lowres, blurry, bad quality, watermark, text", "clip": ["1", 1]}},
+        "6": {"class_type": "KSampler", "inputs": {
+            "seed": seed, "steps": steps, "cfg": 7.0, "sampler_name": "euler",
+            "scheduler": "normal", "denoise": denoise,
+            "model": ["1", 0], "positive": ["4", 0], "negative": ["5", 0], "latent_image": ["3", 0]}},
+        "7": {"class_type": "VAEDecode", "inputs": {"samples": ["6", 0], "vae": ["1", 2]}},
+        "8": {"class_type": "SaveImage", "inputs": {"filename_prefix": "ayvia_edit", "images": ["7", 0]}},
+    }
+
+
 def generate(prompt: str, width: int = 768, height: int = 768, steps: int = 20,
              timeout_s: int = 600) -> dict | None:
     try:
@@ -71,6 +89,54 @@ def generate(prompt: str, width: int = 768, height: int = 768, steps: int = 20,
                             if iv.status_code < 400 and iv.content:
                                 return {"image_b64": base64.b64encode(iv.content).decode(),
                                         "mime": "image/png", "engine": "comfyui"}
+                    return None
+                time.sleep(2.5)
+    except Exception:
+        return None
+    return None
+
+
+def edit(image_b64: str, instruction: str, denoise: float = 0.6, steps: int = 20, timeout_s: int = 600) -> dict | None:
+    """Img2img редактирование: берёт исходное фото и меняет по инструкции."""
+    try:
+        raw = base64.b64decode(image_b64.split(",")[-1])
+        im = Image.open(io.BytesIO(raw)).convert("RGB")
+        buf = io.BytesIO()
+        im.save(buf, "PNG")
+        buf.seek(0)
+
+        with httpx.Client(timeout=30) as client:
+            ckpt = _checkpoint(client)
+            if not ckpt:
+                return None
+            # Загружаем изображение в ComfyUI
+            files = {"image": ("edit_input.png", buf, "image/png")}
+            up = client.post(f"{COMFY_URL}/upload/image", files=files, timeout=30)
+            if up.status_code >= 400:
+                return None
+            name = up.json().get("name")
+            if not name:
+                return None
+
+            wf = _img2img_workflow(ckpt, instruction, name, random.randint(1, 2_000_000_000), steps, denoise)
+            pid = client.post(f"{COMFY_URL}/prompt", json={"prompt": wf}, timeout=30).json().get("prompt_id")
+            if not pid:
+                return None
+
+            deadline = time.time() + timeout_s
+            while time.time() < deadline:
+                h = client.get(f"{COMFY_URL}/history/{pid}", timeout=15).json()
+                entry = h.get(pid)
+                if entry and entry.get("outputs"):
+                    for node in entry["outputs"].values():
+                        if node.get("images"):
+                            iminfo = node["images"][0]
+                            iv = client.get(f"{COMFY_URL}/view", timeout=30, params={
+                                "filename": iminfo["filename"], "subfolder": iminfo.get("subfolder", ""),
+                                "type": iminfo.get("type", "output")})
+                            if iv.status_code < 400 and iv.content:
+                                return {"image_b64": base64.b64encode(iv.content).decode(),
+                                        "mime": "image/png", "engine": "comfyui-edit"}
                     return None
                 time.sleep(2.5)
     except Exception:
