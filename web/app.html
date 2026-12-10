@@ -220,7 +220,7 @@ function newChat(){saveChat();history=[];chatId=null;$("messages").innerHTML="";
 function toggleHist(){$("histHead").classList.toggle('closed');$("histList").classList.toggle('closed')}
 
 const TYP='<span class="typing"><span></span><span></span><span></span></span>';
-function noServer(){if(!API){const s=prompt("Чат не нашёл сервер. Вставь адрес сервера (туннель), например https://xxx.trycloudflare.com");if(s){localStorage.setItem('ayvia_api',s.replace(/\/+$/,''));location.reload();return true;}}return false;}
+function noServer(){return false;}
 
 async function send(){const inp=$("input");const text=inp.value.trim();if(!text&&!pendingImg)return;
   const img=pendingImg;bubble("me",text,img);inp.value="";grow(inp);cp();

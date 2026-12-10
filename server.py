@@ -119,6 +119,18 @@ def _has_image(messages: list[dict]) -> bool:
     return False
 
 
+def _strip_images(messages: list[dict]) -> list[dict]:
+    out = []
+    for m in messages:
+        c = m.get("content")
+        if isinstance(c, list):
+            txt = " ".join(p.get("text", "") for p in c if isinstance(p, dict) and p.get("type") == "text")
+            out.append({"role": m.get("role"), "content": txt or "(изображение)"})
+        else:
+            out.append(m)
+    return out
+
+
 @app.post("/chat")
 def chat_endpoint(body: ChatIn):
     try:
@@ -243,6 +255,14 @@ def _last_user_text(messages: list[dict]) -> str:
 def assistant_endpoint(body: AssistIn):
     """Умный вход: сам понимает намерение и делает нужное (чат/код/картинка/поиск/слайды)."""
     text = _last_user_text(body.messages)
+    # в истории есть фото → продолжаем разговор о нём моделью со зрением
+    if _has_image(body.messages):
+        try:
+            return {"type": "chat", "answer": chat(body.messages, vision=True)}
+        except VisionUnavailable:
+            return {"type": "chat", "answer": chat(_strip_images(body.messages))}
+        except Exception as e:
+            raise HTTPException(502, f"ошибка модели: {e}")
     intent = classify(text)
     try:
         if intent == "code":
