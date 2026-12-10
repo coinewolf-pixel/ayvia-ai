@@ -82,6 +82,16 @@ def answer_web(query: str) -> dict:
         f"{i+1}. {r['title']} — {r['url']}" + (f"\n   {r['snippet']}" if r.get("snippet") else "")
         for i, r in enumerate(res)
     ]
+    # топ-результат параллельно открываем в живом браузере — скриншот появится
+    # в «Экране ИИ» (в фоне, ответ не тормозит; тихо пропускаем, если нет chromium)
+    try:
+        import threading
+        from live_browser import run_visual_agent
+        if res and str(res[0].get("url", "")).startswith("http"):
+            threading.Thread(target=run_visual_agent,
+                             args=(res[0]["url"], query), daemon=True).start()
+    except Exception:
+        pass
     pages_context = []
     for item in res[:2]:
         try:
