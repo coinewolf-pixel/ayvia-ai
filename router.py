@@ -88,3 +88,15 @@ def classify(text: str) -> str:
     except Exception:
         pass
     return "chat"
+
+
+def is_mobile(text: str) -> bool:
+    """Триггер: запрос на мобильное приложение (android/ios/apk/flutter/react native/pwa)."""
+    from mobile_builder import is_mobile_request
+    return is_mobile_request(text)
+
+
+def is_learn(text: str) -> bool:
+    """Триггер: самообучение из интернета («изучи в интернете…», «learn topic…»)."""
+    from web_learner import is_learn_request
+    return is_learn_request(text)

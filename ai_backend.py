@@ -179,6 +179,15 @@ def chat(messages: list[dict], model: str | None = None, max_tokens: int = 2000,
             "тексты, анализ). Отвечай СТРОГО на языке пользователя, понятно и по делу. "
             "Если чего-то не знаешь — скажи прямо, не выдумывай."
         )
+        try:  # знания, выученные из интернета (web_learner), как контекст
+            from web_learner import relevant_context
+            _q = next((m.get("content") for m in reversed(messages)
+                       if m.get("role") == "user" and isinstance(m.get("content"), str)), "")
+            _ctx = relevant_context(_q)
+            if _ctx:
+                system += "\n\nЗнания из памяти ИИ (используй, если релевантно теме):\n" + _ctx
+        except Exception:
+            pass
     full = [{"role": "system", "content": system}, *messages]
     resp = client.chat.completions.create(
         model=mdl, messages=full, temperature=min(temperature, 0.55), max_tokens=max_tokens,

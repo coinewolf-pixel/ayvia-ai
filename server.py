@@ -22,7 +22,9 @@ from browser import fetch_page_sync
 from coder import build_zip, propose
 from media import generate_image, make_slides, DisallowedContent
 from websearch import answer_web
-from router import classify, is_big_project, is_build_cmd, extract_url
+from router import classify, is_big_project, is_build_cmd, extract_url, is_mobile, is_learn
+from mobile_builder import build_mobile_zip
+from web_learner import learn_topic
 from github_publisher import list_repos, read_repo_file, publish_files
 from google_tools import get_auth_url, exchange_code, google_status, list_drive_files
 
@@ -189,6 +191,19 @@ def preview_endpoint(project_id: str, file_path: str = "index.html"):
         raise HTTPException(404, "предпросмотр не найден")
     return FileResponse(str(target))
 
+class LearnIn(BaseModel):
+    topic: str
+    served_by: str | None = None
+
+@app.post("/learn/topic")
+def learn_endpoint(body: LearnIn):
+    try:
+        rep = learn_topic(body.topic)
+    except Exception as e:
+        raise HTTPException(502, f"не удалось изучить тему: {e}")
+    _credit(body.served_by, "learn", 2.0, "самообучение из интернета")
+    return rep
+
 @app.post("/tts")
 def tts_endpoint(body: TtsIn):
     try:
@@ -336,6 +351,24 @@ def assistant_endpoint(body: AssistIn):
             return {"type": "chat", "answer": chat(_strip_images(body.messages))}
         except Exception as e:
             raise HTTPException(502, f"ошибка модели: {e}")
+
+    if is_learn(text):
+        try:
+            rep = learn_topic(text)
+        except Exception as e:
+            raise HTTPException(502, f"не удалось изучить тему: {e}")
+        _credit(body.served_by, "learn", 2.0, "самообучение из интернета")
+        return {"type": "chat", "answer": rep.get("report") or "Готово."}
+    if is_mobile(text):
+        try:
+            out = build_mobile_zip(text, context=body.messages[:-1])
+        except Exception as e:
+            raise HTTPException(502, f"не удалось собрать приложение: {e}")
+        if out.get("fallback"):
+            return {"type": "chat", "answer": out.get("text") or "Готово."}
+        out["type"] = "code"
+        _credit(body.served_by, "mobile", 3.0, "мобильное приложение")
+        return out
 
     intent = classify(text)
     try:
