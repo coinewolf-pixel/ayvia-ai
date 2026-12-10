@@ -65,7 +65,7 @@ def _img2img_workflow(ckpt: str, prompt: str, image_name: str, seed: int, steps:
 
 
 def generate(prompt: str, width: int = 512, height: int = 512, steps: int = 15,
-             timeout_s: int = 600) -> dict | None:
+             timeout_s: int = 120) -> dict | None:
     try:
         with httpx.Client(timeout=30) as client:
             ckpt = _checkpoint(client)
@@ -96,7 +96,7 @@ def generate(prompt: str, width: int = 512, height: int = 512, steps: int = 15,
     return None
 
 
-def edit(image_b64: str, instruction: str, denoise: float = 0.6, steps: int = 20, timeout_s: int = 600) -> dict | None:
+def edit(image_b64: str, instruction: str, denoise: float = 0.6, steps: int = 18, timeout_s: int = 120) -> dict | None:
     """Img2img редактирование: берёт исходное фото и меняет по инструкции."""
     try:
         raw = base64.b64decode(image_b64.split(",")[-1])
