@@ -79,6 +79,12 @@ class ImageIn(BaseModel):
     served_by: str | None = None
 
 
+class EditIn(BaseModel):
+    image: str
+    instruction: str
+    served_by: str | None = None
+
+
 class SearchIn(BaseModel):
     query: str
     served_by: str | None = None
@@ -177,6 +183,22 @@ def image_endpoint(body: ImageIn):
     except Exception as e:
         raise HTTPException(502, f"не удалось сгенерировать картинку: {e}")
     _credit(body.served_by, "image", 1.0, "нарисовал картинку")
+    return out
+
+
+@app.post("/edit")
+def edit_endpoint(body: EditIn):
+    """Понять фото и выдать изменённый вариант по инструкции (нужна модель со зрением)."""
+    try:
+        from media import edit_image
+        out = edit_image(body.image, body.instruction)
+    except VisionUnavailable:
+        raise HTTPException(400, "Чтобы менять фото, нужна модель со зрением — "
+                                 "добавь ключ Gemini, Claude или OpenAI в админке.")
+    except Exception as e:
+        raise HTTPException(502, f"не удалось изменить картинку: {e}")
+    out["type"] = "image"
+    _credit(body.served_by, "edit", 2.0, "изменил картинку")
     return out
 
 

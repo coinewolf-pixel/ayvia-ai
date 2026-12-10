@@ -224,6 +224,15 @@ function noServer(){if(!API){const s=prompt("Чат не нашёл сервер
 
 async function send(){const inp=$("input");const text=inp.value.trim();if(!text&&!pendingImg)return;
   const img=pendingImg;bubble("me",text,img);inp.value="";grow(inp);cp();
+  // фото + команда изменить → редактирование фото
+  if(img && /(измен|помен|замен|добав|убер|перекрас|сделай (светл|тёмн|темн|больш|меньш)|фон|edit|удали)/i.test(text)){
+    const b=bubble("ai","");b.innerHTML=TYP+' меняю фото…';
+    try{const r=await fetch(API+"/edit",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({image:img,instruction:text})});
+      const d=await r.json();
+      if(!r.ok)b.textContent="Ошибка: "+(d.detail||"не вышло изменить фото");
+      else showImage(b,d);
+    }catch(e){b.textContent="Не удалось связаться с сервером.";}
+    b.scrollIntoView({block:"end"});return;}
   // фото — обычный чат (зрение)
   if(img){const content=[{type:"text",text:text||"Опиши это фото"},{type:"image_url",image_url:{url:img}}];
     history.push({role:"user",content});

@@ -35,6 +35,20 @@ def _enhance_prompt(prompt: str) -> str:
     return prompt
 
 
+def edit_image(image_url: str, instruction: str) -> dict:
+    """Понимаем фото (модель со зрением) и генерируем изменённый вариант по инструкции."""
+    prompt = chat([{"role": "user", "content": [
+        {"type": "text", "text": (
+            "Посмотри на изображение и составь ОДИН подробный промпт НА АНГЛИЙСКОМ для "
+            "генератора картинок, который воссоздаёт это изображение, НО с изменением: "
+            + instruction + ". Остальное сохрани похожим. Верни ТОЛЬКО промпт, без пояснений.")},
+        {"type": "image_url", "image_url": {"url": image_url}}]}],
+        vision=True, max_tokens=250, temperature=0.4).strip().strip('"').strip()
+    out = generate_image(prompt, enhance=False)
+    out["instruction"] = instruction
+    return out
+
+
 def generate_image(prompt: str, enhance: bool = True) -> dict:
     eng = _enhance_prompt(prompt) if enhance else prompt
     seed = random.randint(1, 1_000_000)
