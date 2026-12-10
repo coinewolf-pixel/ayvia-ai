@@ -7,6 +7,7 @@ Ayvia AI — режим «Задача → код → zip».
 """
 from __future__ import annotations
 import _env  # noqa: загружает .env
+import os
 import base64
 import io
 import json
@@ -147,7 +148,7 @@ def build_zip(task: str, context: list[dict] | None = None) -> dict:
             msgs.append({"role": role, "content": c[:2000]})
     msgs.append({"role": "user", "content": task})
     resp = client.chat.completions.create(
-        model=CONFIG["model"], messages=msgs, temperature=0.3)
+        model=os.getenv("CODER_MODEL", CONFIG["model"]), messages=msgs, temperature=0.3)
     raw = resp.choices[0].message.content or ""
 
     fallback = False
