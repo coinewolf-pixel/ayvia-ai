@@ -19,7 +19,7 @@ def generate(prompt: str, width: int = 768, height: int = 768, steps: int = 20) 
     try:
         payload = {
             "prompt": prompt,
-            "negative_prompt": "lowres, blurry, bad anatomy, bad hands, extra fingers, watermark, text",
+            "negative_prompt": "nsfw, nude, naked, nudity, sexual, lowres, blurry, bad anatomy, bad hands, extra fingers, watermark, text",
             "steps": steps,
             "width": width,
             "height": height,

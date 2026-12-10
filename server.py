@@ -19,7 +19,7 @@ from laws import ask_constitution
 from reader import answer_from_url
 from browser import fetch_page_sync
 from coder import build_zip, propose
-from media import generate_image, make_slides
+from media import generate_image, make_slides, DisallowedContent
 from websearch import answer_web
 from router import classify, is_big_project, is_build_cmd, extract_url
 from github_publisher import list_repos, read_repo_file, publish_files
@@ -187,6 +187,8 @@ def tts_endpoint(body: TtsIn):
 def image_endpoint(body: ImageIn):
     try:
         out = generate_image(body.prompt)
+    except DisallowedContent as e:
+        raise HTTPException(400, str(e))
     except Exception as e:
         raise HTTPException(502, f"не удалось сгенерировать картинку: {e}")
     _credit(body.served_by, "image", 1.0, "нарисовал картинку")
@@ -197,6 +199,8 @@ def edit_endpoint(body: EditIn):
     try:
         from media import edit_image
         out = edit_image(body.image, body.instruction)
+    except DisallowedContent as e:
+        raise HTTPException(400, str(e))
     except VisionUnavailable:
         raise HTTPException(400, "Нужна модель со зрением.")
     except Exception as e:

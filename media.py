@@ -14,6 +14,23 @@ import httpx
 from ai_backend import chat
 
 
+class DisallowedContent(Exception):
+    """Запрос на недопустимый контент (сексуальный/обнажёнка по людям)."""
+
+
+_DISALLOWED_RE = re.compile(
+    r"(nud(e|es|ity)|naked|nsfw|\bporn|xxx|hentai|erotic|\bsex\b|"
+    r"голая|голый|голые|голу[юий]|обнаж|разден|раздет|эротик|порно|интим)", re.I)
+
+
+def _guard(text: str) -> None:
+    """Блокирует генерацию/редактирование изображений сексуального или обнажённого характера."""
+    if _DISALLOWED_RE.search(text or ""):
+        raise DisallowedContent(
+            "Не создаю и не редактирую изображения сексуального или обнажённого "
+            "характера. Могу сделать обычное фото, арт или правку (фон, стиль, цвет).")
+
+
 def _clean_prompt_flags(p: str) -> str:
     p = re.sub(r"--\w+\s+[\w.:-]+", "", p)
     p = re.sub(r"\s+", " ", p).strip()
@@ -37,6 +54,7 @@ def _enhance_prompt(prompt: str) -> str:
 
 def edit_image(image_url: str, instruction: str) -> dict:
     """Редактирование через ComfyUI img2img (сохраняет лицо лучше)."""
+    _guard(instruction)
     try:
         import comfy
         if comfy.available():
@@ -71,6 +89,7 @@ def _try_comfy(eng: str) -> dict | None:
 
 
 def generate_image(prompt: str, enhance: bool = True) -> dict:
+    _guard(prompt)
     clean_p = _clean_prompt_flags(prompt)
     eng = _clean_prompt_flags(_enhance_prompt(clean_p)) if enhance else clean_p
 
@@ -90,7 +109,7 @@ def generate_image(prompt: str, enhance: bool = True) -> dict:
             r = httpx.post(
                 fal_gen_url,
                 headers={"Authorization": f"Key {fal_key}", "Content-Type": "application/json"},
-                json={"prompt": eng, "image_size": "portrait_4_3", "safety_tolerance": "5", "output_format": "jpeg"},
+                json={"prompt": eng, "image_size": "portrait_4_3", "safety_tolerance": "2", "output_format": "jpeg"},
                 timeout=90,
             )
             r.raise_for_status()

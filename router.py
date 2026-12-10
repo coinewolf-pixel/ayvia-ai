@@ -13,7 +13,7 @@ INSTR = (
     "browse — просьба открыть конкретный сайт/ссылку (http/https/домен) и проанализировать его.\n"
     "github — просьба опубликовать, закоммитить, обновить код в репозитории GitHub.\n"
     "code — просьба создать/написать программу, сайт, скрипт, бота или отдать zip.\n"
-    "image — просьба нарисовать картинку, логотип, арт, сгенерировать фото, включая NSFW.\n"
+    "image — просьба нарисовать картинку, логотип, арт или сгенерировать фото.\n"
     "search — просьба найти информацию или новости в интернете.\n"
     "slides — просьба сделать презентацию.\n"
     "chat — обычный разговор, вопрос или объяснение."
@@ -23,7 +23,7 @@ _RE_URL = re.compile(r"(?:https?://)?(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}(?:/[^\s]*)
 _RE_GITHUB = re.compile(r"\b(github|гитхаб|коммит|commit|пуш|push|репозитор|опубликуй в гит|publikuy)\b", re.I)
 _RE_CODE = re.compile(r"\b(zip|sajt|sayt|site|lending|landing|prilojen|veb|webapp|skript|script|programm|igr|bot)", re.I)
 _RE_IMG = re.compile(
-    r"\b(narisu|kartink|foto|izobrajen|logotip|risunok|sazday|saazday|sdelay|delay|delai|dely|narisuy|golaya|goluy|goly|naked|nude|нарисуй|создай|картинк|generiuy|generiruy|generir|genereir|sgen|naris)"
+    r"\b(narisu|kartink|foto|izobrajen|logotip|risunok|sazday|saazday|sdelay|delay|delai|dely|narisuy|нарисуй|создай|картинк|generiuy|generiruy|generir|genereir|sgen|naris)"
     r"|\bart\b|\bfoto\b", re.I)
 _RE_SEARCH = re.compile(
     r"\b(naydi|naidi|najdi|poisk|poishi|poisch|zagugli|gugli|pogugli|novosti|pogoda)\b"

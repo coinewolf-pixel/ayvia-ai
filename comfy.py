@@ -42,7 +42,7 @@ def _workflow(ckpt: str, prompt: str, seed: int, w: int, h: int, steps: int) -> 
         "4": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": ckpt}},
         "5": {"class_type": "EmptyLatentImage", "inputs": {"width": w, "height": h, "batch_size": 1}},
         "6": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["4", 1]}},
-        "7": {"class_type": "CLIPTextEncode", "inputs": {"text": "lowres, blurry, bad quality, watermark, text, signature", "clip": ["4", 1]}},
+        "7": {"class_type": "CLIPTextEncode", "inputs": {"text": "nsfw, nude, naked, nudity, sexual, lowres, blurry, bad quality, watermark, text, signature", "clip": ["4", 1]}},
         "8": {"class_type": "VAEDecode", "inputs": {"samples": ["3", 0], "vae": ["4", 2]}},
         "9": {"class_type": "SaveImage", "inputs": {"filename_prefix": "ayvia", "images": ["8", 0]}},
     }
@@ -54,7 +54,7 @@ def _img2img_workflow(ckpt: str, prompt: str, image_name: str, seed: int, steps:
         "2": {"class_type": "LoadImage", "inputs": {"image": image_name}},
         "3": {"class_type": "VAEEncode", "inputs": {"pixels": ["2", 0], "vae": ["1", 2]}},
         "4": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["1", 1]}},
-        "5": {"class_type": "CLIPTextEncode", "inputs": {"text": "lowres, blurry, bad quality, watermark, text", "clip": ["1", 1]}},
+        "5": {"class_type": "CLIPTextEncode", "inputs": {"text": "nsfw, nude, naked, nudity, sexual, lowres, blurry, bad quality, watermark, text", "clip": ["1", 1]}},
         "6": {"class_type": "KSampler", "inputs": {
             "seed": seed, "steps": steps, "cfg": 7.0, "sampler_name": "euler",
             "scheduler": "normal", "denoise": denoise,
