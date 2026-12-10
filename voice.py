@@ -1,10 +1,5 @@
 """
-Ayvia Voice — бесплатная озвучка ответов (TTS).
-
-Основной движок — Piper: офлайн, быстрый даже без видеокарты, естественные
-русские голоса. Модели лежат в data/voices/ (ставятся скриптом setup_voice.sh).
-Если Piper не установлен или не сработал — откат на gTTS (Google, без ключа),
-чтобы голос работал всегда.
+Ayvia Voice — бесплатная озвучка ответов (TTS) с поддержкой армянского и русского языков.
 """
 from __future__ import annotations
 import base64
@@ -18,19 +13,27 @@ from shutil import which
 _DIR = os.path.dirname(os.path.abspath(__file__))
 VOICES_DIR = os.path.join(_DIR, "data", "voices")
 
-# доступные голоса Piper: ключ -> имя файла модели (.onnx) в data/voices/
 PIPER_VOICES = {
-    "irina":  "ru_RU-irina-medium.onnx",    # женский
-    "denis":  "ru_RU-denis-medium.onnx",    # мужской
-    "dmitri": "ru_RU-dmitri-medium.onnx",   # мужской
-    "ruslan": "ru_RU-ruslan-medium.onnx",   # мужской
+    "gor":    "hy_AM-gor-medium.onnx",    # армянский (мужской)
+    "irina":  "ru_RU-irina-medium.onnx",    # русский (женский)
+    "denis":  "ru_RU-denis-medium.onnx",    # русский (мужской)
+    "dmitri": "ru_RU-dmitri-medium.onnx",   # русский (мужской)
+    "ruslan": "ru_RU-ruslan-medium.onnx",   # русский (мужской)
 }
 
 
 def _lang_of(text: str) -> str:
+    arm = len(re.findall(r"[\u0531-\u058F]", text))
     cyr = len(re.findall(r"[а-яёА-ЯЁ]", text))
     lat = len(re.findall(r"[a-zA-Z]", text))
+    if arm > 0 and arm >= max(cyr, lat) * 0.3:
+        return "hy"
     return "en" if lat > cyr else "ru"
+
+
+def _prep_armenian(text: str) -> str:
+    # Заменяем латинскую точку в конце предложений на армянский верцакет (։) для правильной интонации
+    return re.sub(r"\.(?=\s|$)", "։", text)
 
 
 def available_voices() -> list[str]:
@@ -64,7 +67,10 @@ def _tts_piper(text: str, voice: str) -> dict:
 def _tts_gtts(text: str, lang: str | None) -> dict:
     from gtts import gTTS
     buf = io.BytesIO()
-    gTTS(text=text, lang=lang or _lang_of(text)).write_to_fp(buf)
+    detected = lang or _lang_of(text)
+    if detected == "hy":
+        detected = "ru"  # gTTS не поддерживает hy, откат на ru если Piper недоступен
+    gTTS(text=text, lang=detected).write_to_fp(buf)
     return {"audio_b64": base64.b64encode(buf.getvalue()).decode(), "mime": "audio/mpeg", "engine": "gtts"}
 
 
@@ -73,10 +79,16 @@ def tts(text: str, lang: str | None = None, voice: str | None = None) -> dict:
     if not t:
         raise ValueError("пустой текст")
     t = t[:1200]
-    v = voice or "irina"
+    detected = lang or _lang_of(t)
+    # Если текст на армянском — автоматически ставим армянский голос gor и правильную пунктуацию
+    if detected == "hy":
+        v = "gor"
+        t = _prep_armenian(t)
+    else:
+        v = voice or "irina"
     if piper_ready(v):
         try:
             return _tts_piper(t, v)
         except Exception:
-            pass  # откат на gTTS
-    return _tts_gtts(t, lang)
+            pass
+    return _tts_gtts(t, detected)
