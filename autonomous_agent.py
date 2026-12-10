@@ -24,6 +24,7 @@ AGENT_STATE: dict = {
     "logs": [],
     "final_answer": "",
     "stop_requested": False,
+    "updated": 0.0,
 }
 _lock = threading.Lock()
 
@@ -77,7 +78,7 @@ def _run_loop(goal: str, max_steps: int):
         AGENT_STATE.update({
             "running": True, "goal": goal, "step": 0,
             "max_steps": max_steps, "logs": [], "final_answer": "",
-            "stop_requested": False,
+            "stop_requested": False, "updated": time.time(),
         })
 
     try:
@@ -91,6 +92,7 @@ def _run_loop(goal: str, max_steps: int):
                     if AGENT_STATE["stop_requested"]:
                         break
                     AGENT_STATE["step"] = step
+                    AGENT_STATE["updated"] = time.time()
 
                 _update_screen(page)
                 els = _collect_elements(page)
@@ -172,8 +174,13 @@ def _run_loop(goal: str, max_steps: int):
 @router.post("/agent/auto-run")
 def auto_run(body: AutoRunIn):
     with _lock:
-        if AGENT_STATE["running"]:
+        stale = AGENT_STATE["running"] and (time.time() - AGENT_STATE.get("updated", 0)) > 120
+        if AGENT_STATE["running"] and not stale:
             return {"ok": False, "error": "Агент уже работает"}
+        if stale:
+            # прошлый запуск завис (нет прогресса > 2 мин) — просим старый поток завершиться
+            AGENT_STATE["stop_requested"] = True
+            AGENT_STATE["running"] = False
     t = threading.Thread(target=_run_loop, args=(body.goal, body.max_steps), daemon=True)
     t.start()
     return {"ok": True, "message": "Агент запущен"}
