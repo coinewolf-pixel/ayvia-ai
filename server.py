@@ -41,6 +41,9 @@ app.add_middleware(
 # распределённая сеть GPU-воркеров + обучение/кредиты (отдельный модуль)
 from gpu_pool import router as gpu_router  # noqa: E402
 app.include_router(gpu_router)
+# визуальный браузер-агент (Playwright) — предложено 2-м ИИ
+from live_browser import router as live_browser_router  # noqa: E402
+app.include_router(live_browser_router)
 
 
 def _admin(key: str):
