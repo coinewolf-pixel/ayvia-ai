@@ -63,6 +63,40 @@ def _wikipedia(q: str) -> list[dict]:
     return [{"title": t, "url": u, "snippet": de} for t, de, u in zip(d[1], d[2], d[3])]
 
 
+def _bing_httpx(q: str) -> list[dict]:
+    r = httpx.get("https://www.bing.com/search", params={"q": q, "setlang": "ru"},
+                  headers=UA, timeout=20, follow_redirects=True)
+    out = []
+    for m in re.finditer(r'<li class="b_algo".*?<h2>\s*<a [^>]*href="([^"]+)"[^>]*>(.*?)</a>',
+                         r.text, re.S):
+        url = m.group(1)
+        title = _html.unescape(re.sub(r"<[^>]+>", "", m.group(2))).strip()
+        if url.startswith("http") and title:
+            out.append({"title": title, "url": url, "snippet": ""})
+    return out
+
+
+def _bing_browser(q: str) -> list[dict]:
+    from browser import fetch_page_sync
+    data = fetch_page_sync("https://www.bing.com/search?q=" + urllib.parse.quote(q), wait_js=True)
+    out: list[dict] = []
+    seen = set()
+    for link in data.get("links", []):
+        href = link.get("href", "")
+        text = (link.get("text") or "").strip()
+        if not href.startswith("http"):
+            continue
+        if any(b in href for b in ("bing.com", "microsoft.com", "msn.com", "go.microsoft")):
+            continue
+        if href in seen or len(text) < 5:
+            continue
+        seen.add(href)
+        out.append({"title": text, "url": href, "snippet": ""})
+        if len(out) >= 6:
+            break
+    return out
+
+
 def _browser_search(q: str) -> list[dict]:
     """Запасной поиск через настоящий браузер (Playwright): DuckDuckGo часто
     не отдаёт результаты на простой HTTP-запрос, а страницу выдачи браузер
@@ -90,20 +124,22 @@ def _browser_search(q: str) -> list[dict]:
 
 
 def search(query: str, k: int = 6) -> list[dict]:
-    for fn in (_ddg_html, _ddg_lite, _wikipedia):
+    # быстрые HTTP-поисковики (Bing надёжнее с серверов, чем DuckDuckGo)
+    for fn in (_bing_httpx, _ddg_html, _ddg_lite, _wikipedia):
         try:
             res = fn(query)
             if res:
                 return res[:k]
         except Exception:
             continue
-    # надёжный запас — поиск через настоящий браузер
-    try:
-        res = _browser_search(query)
-        if res:
-            return res[:k]
-    except Exception:
-        pass
+    # запас через настоящий браузер (медленнее, но пробивает блокировки HTTP)
+    for fn in (_bing_browser, _browser_search):
+        try:
+            res = fn(query)
+            if res:
+                return res[:k]
+        except Exception:
+            continue
     return []
 
 
