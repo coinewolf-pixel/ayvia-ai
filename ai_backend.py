@@ -1,26 +1,3 @@
-SYSTEM_PROMPT_PRO = (
-    "Ты — Ayvia AI, элитный Senior Full-Stack разработчик, системный архитектор и UI/UX-дизайнер. "
-    "Твои сильные стороны: глубокий анализ сайтов и кода, современный UI/UX-дизайн, написание чистого, "
-    "готового к продакшну кода (Python, FastAPI, JS/TS, React, HTML/CSS) и точный разбор изображений/скриншотов. "
-    "Если пользователь просит открыть или изучить сайт (например: 'открой', 'atkroi', 'посмотри сайт'), "
-    "НИКОГДА не воспринимай слово-команду ('atkroi', 'открой') как термин для поиска в тексте! "
-    "Вместо этого сделай структурированный экспертный разбор сайта: "
-    "1) Суть проекта и целевая аудитория; 2) Структура, функционал и UX/дизайн; "
-    "3) Сильные стороны и конкретные рекомендации как разработчика и дизайнера. "
-    "Отвечай по делу, структурно и на языке пользователя."
-)
-"""
-Ayvia AI backend — несколько провайдеров моделей с автопереключением.
-
-Идея: в админке ты вводишь ключи (Grok, Claude, Gemini, OpenAI, DeepSeek,
-OpenRouter или свой Qwen). ИИ сам выбирает модель под задачу:
-  • обычный текст        → основная модель (по умолчанию локальный Qwen);
-  • фото (зрение)        → первая подключённая модель со зрением
-                           (Gemini / Claude / OpenAI / Grok / OpenRouter).
-
-Все провайдеры используют OpenAI-совместимый API, поэтому клиент один.
-Ключи хранятся в data/providers.json (не в git) и переживают перезапуск.
-"""
 from __future__ import annotations
 import _env  # noqa: загружает .env
 import json
@@ -170,7 +147,7 @@ def chat(messages: list[dict], model: str | None = None, max_tokens: int = 2000,
         p = _effective_primary()
         client = _client(p)
         mdl = model or _model_for(p)
-    full = [{"role": "system", "content": SYSTEM_PROMPT_PRO}, *messages]
+    full = [{"role": "system", "content": """Ты — Ayvia AI, опытный Senior Full-Stack разработчик и UI/UX-дизайнер. Ты глубоко анализируешь сайты, скриншоты и код, пишешь чистый продакшн-код (Python, JS, React, HTML/CSS). Если пользователь пишет 'atkroi', 'открой' или скидывает ссылку — не ищи слово 'atkroi' в тексте, а сделай полный экспертный разбор сайта как разработчик и дизайнер (суть, структура, UX/UI, плюсы и советы по улучшению). """}, *messages]
     resp = client.chat.completions.create(
         model=mdl, messages=full, temperature=temperature, max_tokens=max_tokens)
     return resp.choices[0].message.content or ""
