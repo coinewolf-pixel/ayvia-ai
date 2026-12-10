@@ -386,8 +386,9 @@ async function browseSite(url, question){
     const d=await r.json();readOk=r.ok;answer=r.ok?d.answer:(d.detail||"");
   }catch(e){answer="";}
   b.innerHTML="";
-  if(!readOk){
-    b.textContent="Не удалось открыть «"+url+"». Проверь адрес — похоже, сайт не существует, не запущен или написан с опечаткой. Попробуй на живом сайте, например wikipedia.org.";
+  // домен не существует/недоступен → чистое сообщение без скриншота
+  if(!readOk && /(not known|getaddrinfo|Name or service|Connection|timed out|ConnectError|ConnectTimeout)/i.test(answer)){
+    b.textContent="Не удалось открыть «"+url+"». Похоже, сайта по этому адресу нет, он не запущен или в адресе опечатка. Попробуй живой сайт, например wikipedia.org.";
     b.scrollIntoView({block:"end"});return;
   }
   const im=new Image();im.alt="скриншот";im.style.cssText="max-width:100%;border:1px solid #333;border-radius:12px;display:block;margin-bottom:10px";
@@ -396,7 +397,9 @@ async function browseSite(url, question){
   let tries=0;const retry=()=>{if(tries++<3)setTimeout(()=>{im.src=shot+"&r="+tries},3000);};
   im.onerror=retry;setTimeout(retry,3500);
   b.appendChild(im);
-  const t=document.createElement("div");t.style.whiteSpace="pre-wrap";t.textContent=answer;b.appendChild(t);
+  const t=document.createElement("div");t.style.whiteSpace="pre-wrap";
+  t.textContent=readOk?answer:"Скриншот готов. Текст этого сайта прочитать не удалось (сайт блокирует чтение).";
+  b.appendChild(t);
   b.scrollIntoView({block:"end"});
 }
 
