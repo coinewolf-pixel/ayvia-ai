@@ -11,10 +11,12 @@ from __future__ import annotations
 import base64
 import html
 import json
+import os
 import random
 import re
 import urllib.parse
 
+import httpx
 from ai_backend import chat
 
 
@@ -31,9 +33,10 @@ def _enhance_prompt(prompt: str) -> str:
         p = chat([{"role": "user", "content": (
             "Ниже запрос пользователя на картинку — возможно транслитом (русский латиницей). "
             "Пойми ТОЧНО, что он просит, и НЕ придумывай других объектов. "
+            "Добавь в промпт высокое качество: photorealistic, highly detailed, sharp focus, natural skin, correct anatomy, beautiful face. "
             "Верни ТОЛЬКО короткий детальный промпт для генератора изображений НА АНГЛИЙСКОМ, "
             "сохранив ровно тот объект или сцену, что просил пользователь. Без кавычек и пояснений.\n\n"
-            "Запрос: " + prompt)}], max_tokens=200, temperature=0.3).strip().strip('"').strip()
+            "Запрос: " + prompt)}], max_tokens=250, temperature=0.3).strip().strip('"').strip()
         if p and len(p) <= 500:
             return p
     except Exception:
@@ -46,10 +49,12 @@ def edit_image(image_url: str, instruction: str) -> dict:
     prompt = chat([{"role": "user", "content": [
         {"type": "text", "text": (
             "Посмотри на изображение и составь ОДИН подробный промпт НА АНГЛИЙСКОМ для "
-            "генератора картинок, который воссоздаёт это изображение, НО с изменением: "
-            + instruction + ". Остальное сохрани похожим. Верни ТОЛЬКО промпт, без пояснений.")},
+            "генератора картинок. Сохрани лицо, фигуру, возраст и общий вид человека максимально похожими. "
+            "Измени только то, что просит пользователь: " + instruction + ". "
+            "Добавь: photorealistic, highly detailed, sharp focus, natural skin, correct anatomy. "
+            "Верни ТОЛЬКО промпт, без пояснений.")},
         {"type": "image_url", "image_url": {"url": image_url}}]}],
-        vision=True, max_tokens=250, temperature=0.4).strip().strip('"').strip()
+        vision=True, max_tokens=300, temperature=0.3).strip().strip('"').strip()
     out = generate_image(prompt, enhance=False)
     out["instruction"] = instruction
     return out
@@ -102,7 +107,6 @@ def generate_image(prompt: str, enhance: bool = True) -> dict:
     # скачиваем и обрезаем вотермарку → отдаём чистую картинку (base64)
     try:
         import io as _io
-        import httpx
         from PIL import Image
         r = httpx.get(url, timeout=120, follow_redirects=True)
         r.raise_for_status()
