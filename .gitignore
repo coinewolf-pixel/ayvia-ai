@@ -8,3 +8,5 @@ data/*.txt
 data/providers.json
 data/voices/
 *.log
+data/*.jsonl
+data/training_dataset.jsonl

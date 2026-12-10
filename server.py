@@ -38,6 +38,10 @@ app.add_middleware(
     allow_methods=["*"], allow_headers=["*"]
 )
 
+# распределённая сеть GPU-воркеров + обучение/кредиты (отдельный модуль)
+from gpu_pool import router as gpu_router  # noqa: E402
+app.include_router(gpu_router)
+
 
 def _admin(key: str):
     if not ADMIN_KEY or key != ADMIN_KEY:
