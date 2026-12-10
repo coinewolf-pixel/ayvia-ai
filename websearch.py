@@ -97,6 +97,27 @@ def _bing_browser(q: str) -> list[dict]:
     return out
 
 
+def _google_browser(q: str) -> list[dict]:
+    from browser import fetch_page_sync
+    data = fetch_page_sync("https://www.google.com/search?hl=ru&q=" + urllib.parse.quote(q), wait_js=True)
+    out: list[dict] = []
+    seen = set()
+    skip = ("google.com", "google.", "gstatic.", "accounts.google", "policies.google",
+            "support.google", "/search?", "youtube.com/redirect")
+    for link in data.get("links", []):
+        href = link.get("href", "")
+        text = (link.get("text") or "").strip()
+        if not href.startswith("http") or any(s in href for s in skip):
+            continue
+        if href in seen or len(text) < 5:
+            continue
+        seen.add(href)
+        out.append({"title": text, "url": href, "snippet": ""})
+        if len(out) >= 6:
+            break
+    return out
+
+
 def _browser_search(q: str) -> list[dict]:
     """Запасной поиск через настоящий браузер (Playwright): DuckDuckGo часто
     не отдаёт результаты на простой HTTP-запрос, а страницу выдачи браузер
@@ -132,8 +153,8 @@ def search(query: str, k: int = 6) -> list[dict]:
                 return res[:k]
         except Exception:
             continue
-    # запас через настоящий браузер (медленнее, но пробивает блокировки HTTP)
-    for fn in (_bing_browser, _browser_search):
+    # запас через настоящий браузер (медленнее; Google с сервера работает надёжно)
+    for fn in (_google_browser, _bing_browser, _browser_search):
         try:
             res = fn(query)
             if res:
