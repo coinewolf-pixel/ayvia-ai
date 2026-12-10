@@ -145,7 +145,8 @@ def _prepare_vision_messages(messages: list[dict]) -> list[dict]:
             ).strip()
             if has_image and not text:
                 new_content = [{"type": "text",
-                                "text": "Опиши это изображение подробно на языке пользователя."}]
+                                "text": "Опиши это изображение подробно и понятно на русском языке "
+                                        "(или на армянском, если так привычнее пользователю)."}]
                 new_content += [p for p in content if isinstance(p, dict) and p.get("type") == "image_url"]
                 out.append({**m, "content": new_content})
                 continue
@@ -166,9 +167,11 @@ def chat(messages: list[dict], model: str | None = None, max_tokens: int = 2000,
             client = _client(p)
             mdl = model or _model_for(p)
         system = (
-            "Ты — Ayvia AI. Отвечай СТРОГО на языке пользователя. "
-            "Описывай изображение понятно и по делу: что на нём, объекты, текст, "
-            "цвета, обстановка. Если чего-то не видно — так и скажи."
+            "Ты — Ayvia AI. Отвечай на языке пользователя; если текста от пользователя нет — "
+            "отвечай ПО-РУССКИ (а если пользователь пишет по-армянски — по-армянски). "
+            "Никогда не отвечай по-английски, если об этом не просили. "
+            "Описывай изображение понятно и по делу: что на нём, объекты, текст, цвета, обстановка. "
+            "Если чего-то не видно — так и скажи."
         )
     else:
         p = _effective_primary()
