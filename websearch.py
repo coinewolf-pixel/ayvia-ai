@@ -9,6 +9,7 @@ server.py (/search, /assistant) и виджет. НЕ менять контра�
 параллельно открывается в живом браузере (скриншот в «Экране ИИ»).
 """
 import html as _html
+import os
 import re
 import urllib.parse
 
@@ -61,6 +62,25 @@ def _wikipedia(q: str) -> list[dict]:
                   params={"action": "opensearch", "search": q, "limit": 5, "format": "json"})
     d = r.json()
     return [{"title": t, "url": u, "snippet": de} for t, de, u in zip(d[1], d[2], d[3])]
+
+
+def _brave(q: str) -> list[dict]:
+    """Brave Search API — надёжный поиск с сервера (нужен бесплатный ключ в BRAVE_KEY)."""
+    key = os.getenv("BRAVE_KEY", "").strip()
+    if not key:
+        return []
+    r = httpx.get("https://api.search.brave.com/res/v1/web/search",
+                  params={"q": q, "count": 6},
+                  headers={"X-Subscription-Token": key, "Accept": "application/json"},
+                  timeout=20)
+    r.raise_for_status()
+    out = []
+    for item in (r.json().get("web", {}) or {}).get("results", [])[:6]:
+        url = item.get("url", "")
+        title = item.get("title", "")
+        if url.startswith("http") and title:
+            out.append({"title": title, "url": url, "snippet": item.get("description", "")})
+    return out
 
 
 def _bing_httpx(q: str) -> list[dict]:
@@ -145,8 +165,8 @@ def _browser_search(q: str) -> list[dict]:
 
 
 def search(query: str, k: int = 6) -> list[dict]:
-    # быстрые HTTP-поисковики (Bing надёжнее с серверов, чем DuckDuckGo)
-    for fn in (_bing_httpx, _ddg_html, _ddg_lite, _wikipedia):
+    # Brave (если есть ключ) — самый надёжный; затем бесплатные HTTP-источники
+    for fn in (_brave, _bing_httpx, _ddg_html, _ddg_lite, _wikipedia):
         try:
             res = fn(query)
             if res:
