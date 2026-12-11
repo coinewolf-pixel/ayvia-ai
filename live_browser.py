@@ -48,7 +48,8 @@ def _resolve_target(raw: str) -> tuple[str, str]:
         if key in low:
             rest = re.sub(r"\s+", " ", low.replace(key, " ")).strip()
             return site, rest
-    return "https://duckduckgo.com/?q=" + urllib.parse.quote_plus(u), ""
+    # нет домена и известного сайта — ищем в Google (с сервера он работает, в отличие от DuckDuckGo)
+    return "https://www.google.com/search?hl=ru&q=" + urllib.parse.quote_plus(u), ""
 
 def run_visual_agent(url: str, goal: str) -> dict:
     try:
