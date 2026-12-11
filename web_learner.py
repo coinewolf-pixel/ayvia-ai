@@ -80,7 +80,7 @@ def learn_topic(topic_text: str) -> dict:
         return {"ok": False, "topic": topic, "pages": 0,
                 "report": "Не удалось собрать материалы по теме. Уточни запрос."}
 
-    corpus = "\n\n".join(f"--- {p['url']} ---\n{p['text']}" for p in pages)[:12000]
+    corpus = "\n\n".join(f"Справочный блок:\n{p['text']}" for p in pages)[:12000]
     try:
         summary = chat([{"role": "user", "content":
             "Из материалов ниже сделай структурированную выжимку по теме для базы знаний ИИ: "
@@ -90,9 +90,10 @@ def learn_topic(topic_text: str) -> dict:
     except Exception:
         summary = ""
 
-    if not summary:
+    bad_phrases = ("не могу предоставить", "авторским правом", "как языковая модель", "извините, но я не могу", "sorry, i cannot")
+    if not summary or len(summary) < 80 or any(b in summary.lower() for b in bad_phrases):
         return {"ok": False, "topic": topic, "pages": len(pages),
-                "report": "Собрал страницы, но не удалось сформировать выжимку."}
+                "report": "Модель вернула отказ или слишком короткий ответ — в память не сохранено."}
 
     # 1) база знаний (контекст будущих чатов)
     try:
