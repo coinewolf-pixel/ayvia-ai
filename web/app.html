@@ -242,7 +242,7 @@ function toggleHist(){$("histHead").classList.toggle('closed');$("histList").cla
 const TYP='<span class="typing"><span></span><span></span><span></span></span>';
 function noServer(){return false;}
 
-async function fetchT(url, opts, ms){const ac=new AbortController();const id=setTimeout(()=>ac.abort("timeout"),ms||150000);try{return await fetch(url,{...opts,signal:ac.signal});}finally{clearTimeout(id);}}
+async function fetchT(url, opts, ms){const ac=new AbortController();const id=setTimeout(()=>ac.abort(),ms||150000);try{return await fetch(url,{...opts,signal:ac.signal});}finally{clearTimeout(id);}}
 async function send(){const inp=$("input");const text=inp.value.trim();if(!text&&!pendingImg)return;
   if(text)_lastPrompt=text;
   const img=pendingImg;bubble("me",text,img);inp.value="";grow(inp);cp();
