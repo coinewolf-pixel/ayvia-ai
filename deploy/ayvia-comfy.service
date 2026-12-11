@@ -1,0 +1,15 @@
+[Unit]
+Description=ComfyUI (CPU) for Ayvia
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ayvia
+WorkingDirectory=/home/ayvia/ayvia-ai/ComfyUI
+ExecStart=/home/ayvia/ayvia-ai/ComfyUI/venv/bin/python main.py --cpu --listen 0.0.0.0 --port 8188
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

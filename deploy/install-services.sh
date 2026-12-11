@@ -22,8 +22,17 @@ visudo -cf /etc/sudoers.d/ayvia >/dev/null && echo "  sudoers OK" || { echo "  �
 echo "[4/5] ставлю и включаю сервисы (ИИ, чейн, авто-апдейт)…"
 cp "$DIR/deploy/ayvia-ai.service" "$DIR/deploy/ayvia-chain.service" \
    "$DIR/deploy/ayvia-autoupdate.service" /etc/systemd/system/
+# ComfyUI — только если установлен (его venv на месте)
+if [ -x "/home/ayvia/ayvia-ai/ComfyUI/venv/bin/python" ]; then
+  cp "$DIR/deploy/ayvia-comfy.service" /etc/systemd/system/
+  COMFY="ayvia-comfy"
+  echo "  ComfyUI найден — добавляю ayvia-comfy в автозапуск"
+else
+  COMFY=""
+  echo "  ComfyUI не найден — пропускаю (картинки идут через Pollinations)"
+fi
 systemctl daemon-reload
-systemctl enable --now ayvia-chain ayvia-ai ayvia-autoupdate
+systemctl enable --now ayvia-chain ayvia-ai ayvia-autoupdate $COMFY
 
 echo "[5/5] проверка…"
 sleep 4
