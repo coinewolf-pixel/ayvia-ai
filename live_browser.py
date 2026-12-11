@@ -65,7 +65,7 @@ def run_visual_agent(url: str, goal: str) -> dict:
     links = []
     try:
         with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True, args=["--no-sandbox", "--disable-dev-shm-usage"])
+            browser = p.chromium.launch(headless=True, args=["--no-sandbox", "--disable-blink-features=AutomationControlled", "--disable-dev-shm-usage"])
             context = browser.new_context(viewport={"width": 1366, "height": 820}, locale="ru-RU")
             page = context.new_page()
             page.goto(target, wait_until="domcontentloaded", timeout=30000)

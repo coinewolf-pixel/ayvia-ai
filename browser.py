@@ -47,7 +47,7 @@ def fetch_page_sync(url: str, wait_js: bool = True, timeout_ms: int = 25000) -> 
         try:
             from playwright.sync_api import sync_playwright
             with sync_playwright() as p:
-                browser = p.chromium.launch(headless=True, args=["--no-sandbox", "--disable-dev-shm-usage"])
+                browser = p.chromium.launch(headless=True, args=["--no-sandbox", "--disable-blink-features=AutomationControlled", "--disable-dev-shm-usage"])
                 context = browser.new_context(user_agent=UA, viewport={"width": 1280, "height": 800})
                 page = context.new_page()
                 page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)

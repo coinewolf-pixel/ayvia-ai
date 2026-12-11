@@ -58,7 +58,7 @@ def _worker_loop() -> None:
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True,
-                                        args=["--no-sandbox", "--disable-dev-shm-usage"])
+                                        args=["--no-sandbox", "--disable-blink-features=AutomationControlled", "--disable-dev-shm-usage"])
             page = browser.new_context(viewport={"width": VIEW_W, "height": VIEW_H},
                                        locale="ru-RU").new_page()
             page.goto("https://www.google.com", wait_until="domcontentloaded", timeout=25000)
