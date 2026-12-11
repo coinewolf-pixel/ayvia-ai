@@ -21,6 +21,20 @@ SCREEN_PATH = Path("data/agent_screen.jpg")
 SCREEN_PATH.parent.mkdir(parents=True, exist_ok=True)
 VIEW_W, VIEW_H = 1366, 820
 
+# JS: собрать до 35 видимых интерактивных элементов и пометить их data-ayvia-id
+_SCAN_JS = """() => {
+    const out = []; let i = 0;
+    document.querySelectorAll('a,button,input,textarea,[role=button]').forEach(e => {
+        const r = e.getBoundingClientRect();
+        if (r.width < 4 || r.height < 4 || r.top < -20 || i >= 35) return;
+        out.push({ id: i, tag: e.tagName.toLowerCase(),
+            text: (e.innerText || e.value || e.placeholder || e.getAttribute('aria-label') || '').trim().slice(0, 80) });
+        e.setAttribute('data-ayvia-id', i);
+        i++;
+    });
+    return out;
+}"""
+
 _cmd_q: "queue.Queue" = queue.Queue()
 _worker: threading.Thread | None = None
 _worker_lock = threading.Lock()
@@ -60,16 +74,38 @@ def _worker_loop() -> None:
                         page.goto(cmd["url"], wait_until="domcontentloaded", timeout=25000)
                     elif op == "click":
                         page.mouse.click(cmd["x"], cmd["y"])
+                    elif op == "click_id":
+                        page.locator(f'[data-ayvia-id="{cmd["id"]}"]').click(timeout=6000)
                     elif op == "type":
                         if cmd.get("text"):
                             page.keyboard.type(str(cmd["text"]))
                         if cmd.get("enter"):
                             page.keyboard.press("Enter")
+                    elif op == "type_id":
+                        loc = page.locator(f'[data-ayvia-id="{cmd["id"]}"]')
+                        try:
+                            loc.fill(str(cmd.get("text", "")), timeout=6000)
+                            if cmd.get("enter"):
+                                loc.press("Enter")
+                        except Exception:
+                            loc.click(timeout=5000)
                     elif op == "scroll":
                         page.mouse.wheel(0, int(cmd.get("dy", 600)))
                     elif op == "back":
                         page.go_back(timeout=15000)
-                    page.wait_for_timeout(2500 if op == "open" else 900)
+                    elif op == "scan":
+                        try:
+                            cmd["result"]["text"] = (page.evaluate(
+                                "document.body ? document.body.innerText : ''") or "")[:2500]
+                        except Exception:
+                            cmd["result"]["text"] = ""
+                        try:
+                            cmd["result"]["elements"] = page.evaluate(_SCAN_JS) or []
+                        except Exception:
+                            cmd["result"]["elements"] = []
+                        cmd["result"]["url"] = page.url
+                    _wait = 2500 if op == "open" else (1500 if op in ("click", "click_id", "type", "type_id") else 800)
+                    page.wait_for_timeout(_wait)
                     _snap(page)
                     cmd["result"]["ok"] = True
                 except Exception as e:

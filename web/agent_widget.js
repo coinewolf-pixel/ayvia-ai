@@ -65,6 +65,9 @@
 
       <div id="ayvia-a-logs" style="padding:8px 12px;font-size:11px;color:#cbd5e1;max-height:140px;overflow-y:auto;background:#141720;border-top:1px solid #252a38;"></div>
       <div id="ayvia-a-final" style="padding:8px 12px;font-size:12px;color:#34d399;background:#121820;border-top:1px solid #252a38;display:none;"></div>
+      <div style="padding:0 12px 10px;background:#121820;">
+        <button id="ayvia-a-more" style="display:none;width:100%;background:#f5c84b;color:#111;border:none;border-radius:8px;padding:8px;font-size:12px;font-weight:700;cursor:pointer;">▶ Продолжить</button>
+      </div>
     `;
     document.body.appendChild(panel);
 
@@ -78,8 +81,9 @@
       sizeIdx = (sizeIdx + 1) % SIZES.length;
       panel.style.cssText = SIZES[sizeIdx];
     };
-    el("ayvia-a-run").onclick = runAgent;
+    el("ayvia-a-run").onclick = () => runAgent(false);
     el("ayvia-a-stop").onclick = stopAgent;
+    el("ayvia-a-more").onclick = () => runAgent(true);
     el("ayvia-a-goal").addEventListener("keydown", (e) => { if (e.key === "Enter") runAgent(); });
 
     el("ayvia-m-open").onclick = manualOpen;
@@ -121,13 +125,14 @@
     }
   }
 
-  async function runAgent() {
+  async function runAgent(cont) {
     const goal = el("ayvia-a-goal").value.trim();
     if (!goal) return;
     el("ayvia-a-final").style.display = "none";
-    el("ayvia-a-logs").innerHTML = "<div>⏳ Запускаю агента…</div>";
-    setStatus("Запуск…", "#f5c84b");
-    const d = await post("/agent/auto-run", { goal });
+    el("ayvia-a-more").style.display = "none";
+    if (!cont) el("ayvia-a-logs").innerHTML = "<div>⏳ Запускаю агента…</div>";
+    setStatus(cont ? "Продолжаю…" : "Запуск…", "#f5c84b");
+    const d = await post("/agent/auto-run", { goal, continue_run: !!cont });
     if (d && d.ok) startPoll();
   }
 
@@ -197,11 +202,13 @@
       } else if (d.final_answer) {
         const f = el("ayvia-a-final");
         if (f.style.display === "none") {
-          f.textContent = "✅ " + d.final_answer;
+          f.textContent = (d.needs_more ? "⏸ " : "✅ ") + d.final_answer;
+          f.style.color = d.needs_more ? "#f5c84b" : "#34d399";
           f.style.display = "block";
           const logs = el("ayvia-a-logs");
           logs.innerHTML = (d.logs || []).map((x) => "<div>• " + escapeHtml(x) + "</div>").join("");
-          setStatus("Агент закончил", "#34d399");
+          setStatus(d.needs_more ? "Нужно продолжить" : "Агент закончил", d.needs_more ? "#f5c84b" : "#34d399");
+          el("ayvia-a-more").style.display = d.needs_more ? "block" : "none";
         }
       }
     } catch (e) {}
