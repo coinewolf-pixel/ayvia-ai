@@ -47,6 +47,10 @@ from manual_browser import router as manual_router  # noqa: E402
 app.include_router(manual_router)
 from memory_api import router as memory_router  # noqa: E402
 app.include_router(memory_router)
+from dataset_trainer import router as train_router  # noqa: E402
+app.include_router(train_router)
+from server_train_hooks import router as vision_router  # noqa: E402
+app.include_router(vision_router)
 
 def _admin(key: str):
     if not ADMIN_KEY or key != ADMIN_KEY:
@@ -63,7 +67,9 @@ def root():
             "/github/repos", "/github/file", "/github/publish",
             "/auth/google/login", "/auth/google/callback", "/google/status", "/google/drive",
             "/balance/{id}", "/ledger", "/stats", "/admin/providers", "/docs",
-            "/agent/browse", "/agent/auto-run", "/agent/auto-status", "/agent/screen"
+            "/agent/browse", "/agent/auto-run", "/agent/auto-status", "/agent/screen",
+            "/train/status", "/train/start", "/train/collect/text", "/train/collect/image",
+            "/train/collect/video", "/train/collect/voice", "/vision/describe", "/vision/video",
         ],
     }
 

@@ -14,3 +14,4 @@ google-auth-oauthlib>=1.2.0
 google-api-python-client>=2.130.0
 gTTS>=2.5.1
 Pillow>=10.3.0
+huggingface_hub>=0.24.0
