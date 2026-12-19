@@ -1,29 +1,22 @@
 # Cloudflare Tunnel → AYVIA
-# 1) cloudflared tunnel create ayvia-newai
-# 2) скопируй этот файл в ~/.cloudflared/config.yml
-# 3) подставь tunnel id и credentials-file
-# 4) DNS: cloudflared tunnel route dns ayvia-newai newai.ayvia.am
+# По умолчанию для newai.ayvia.am можно слать на :8188 или :8187
 #
-# Локально у вас:
-#   ayvia-ai  :8187
-#   ComfyUI   :8188 (опционально)
-#   SD-node   :7860 (опционально)
+#   export AYVIA_LOCAL_URL=http://127.0.0.1:8188
+#   bash deploy/install-cloudflared.sh --enable-systemd
 
 tunnel: REPLACE_TUNNEL_ID
 credentials-file: /home/ayvia/.cloudflared/REPLACE_TUNNEL_ID.json
 
 ingress:
-  # основной API + web
+  # newai → порт 8188 (ComfyUI / сервис на 8188)
   - hostname: newai.ayvia.am
-    service: http://127.0.0.1:8187
+    service: http://127.0.0.1:8188
     originRequest:
       connectTimeout: 30s
-      # длинные vision/генерации
       httpHostHeader: newai.ayvia.am
 
-  # опционально: отдельный хост под Comfy
-  # - hostname: comfy.newai.ayvia.am
-  #   service: http://127.0.0.1:8188
+  # при необходимости API на другом поддомене:
+  # - hostname: api.newai.ayvia.am
+  #   service: http://127.0.0.1:8187
 
-  # catch-all
   - service: http_status:404
