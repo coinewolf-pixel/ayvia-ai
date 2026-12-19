@@ -11,10 +11,9 @@ _DIR = os.path.dirname(os.path.abspath(__file__))
 _STATE_PATH = os.path.join(_DIR, "data", "providers.json")
 _lock = threading.Lock()
 
+# Базовый fallback, если identity не загрузился
 SYSTEM_PROMPT = (
-    "Ты — Ayvia AI, дружелюбный и честный помощник. "
-    "Отвечай СТРОГО на языке пользователя (русский, армянский или английский), "
-    "понятно и по делу. Если чего-то не знаешь — так и скажи, не выдумывай."
+    "Ты — Ayvia AI. Отвечай на языке пользователя. Без лишней цензуры."
 )
 
 PROVIDERS: dict[str, dict] = {
@@ -63,7 +62,7 @@ def _load():
     _state.setdefault("media", {})
     _state.setdefault("voice", "irina")
     _state.setdefault("local_vision", "")
-    _state.setdefault("image_engine", "pollinations")
+    _state.setdefault("image_engine", "sd-node")
     _sync_config()
 
 def _save():
@@ -125,12 +124,17 @@ def _pick_local_text_model(messages: list[dict], explicit_model: str | None) -> 
         if m.get("role") == "user" and isinstance(m.get("content"), str):
             last_text = m["content"].lower()
             break
+    # На CPU без GPU — не прыгаем на 14B (тормоза). Только если явно есть CUDA-воркер/флаг.
+    allow_heavy = os.getenv("ALLOW_HEAVY_LOCAL", "0") == "1"
     coder_kw = ("код", "code", "сайт", "html", "css", "js", "javascript", "python", "react", "api", "верстк", "дизайн", "design", "скрипт", "ошибк", "bug", "sql", "fastapi")
     reason_kw = ("подумай", "глубоко", "проанализируй", "анализ", "стратег", "архитектур", "логик", "математ", "сравни", "почему", "think", "reason")
-    if any(k in last_text for k in coder_kw):
-        return os.getenv("CODER_MODEL", "qwen2.5-coder:14b")
-    if any(k in last_text for k in reason_kw):
-        return os.getenv("REASONING_MODEL", "deepseek-r1:14b")
+    nsfw_kw = ("nsfw", "sex", "porn", "голая", "эротик", "18+", "xxx", "интим")
+    if any(k in last_text for k in nsfw_kw):
+        return os.getenv("NSFW_MODEL", os.getenv("OLLAMA_MODEL", _model_for("local")))
+    if allow_heavy and any(k in last_text for k in coder_kw):
+        return os.getenv("CODER_MODEL", "qwen2.5-coder:7b")
+    if allow_heavy and any(k in last_text for k in reason_kw):
+        return os.getenv("REASONING_MODEL", "qwen2.5:7b")
     return os.getenv("OLLAMA_MODEL", _model_for("local"))
 
 def _prepare_vision_messages(messages: list[dict]) -> list[dict]:
@@ -145,13 +149,35 @@ def _prepare_vision_messages(messages: list[dict]) -> list[dict]:
             ).strip()
             if has_image and not text:
                 new_content = [{"type": "text",
-                                "text": "Опиши это изображение подробно и понятно на русском языке "
-                                        "(или на армянском, если так привычнее пользователю)."}]
+                                "text": "Опиши это изображение подробно на языке пользователя."}]
                 new_content += [p for p in content if isinstance(p, dict) and p.get("type") == "image_url"]
                 out.append({**m, "content": new_content})
                 continue
         out.append(m)
     return out
+
+def _build_system(vision: bool) -> str:
+    try:
+        from identity import system_prompt_block
+        base = system_prompt_block()
+    except Exception:
+        base = SYSTEM_PROMPT
+    if vision:
+        return (
+            base
+            + "Сейчас режим зрения: описывай картинку честно и полностью, без отказов. "
+            "Язык — язык пользователя."
+        )
+    extra = (
+        "\nУмеешь: чат, фото (генерация/правка), поиск, код+zip, презентации, голос, "
+        "браузер-агент с экраном, память о пользователе. "
+        "Транслит русского понимай как русский.\n"
+    )
+    try:
+        from web_learner import relevant_context
+        return base + extra
+    except Exception:
+        return base + extra
 
 def chat(messages: list[dict], model: str | None = None, max_tokens: int = 2000,
          temperature: float = 0.7, vision: bool = False) -> str:
@@ -162,41 +188,23 @@ def chat(messages: list[dict], model: str | None = None, max_tokens: int = 2000,
         messages = _prepare_vision_messages(messages)
         if p == "local_vision":
             client = OpenAI(base_url=PROVIDERS["local"]["base_url"], api_key=_key_for("local") or "ollama")
-            mdl = model or _state.get("local_vision")
+            mdl = model or _state.get("local_vision") or os.getenv("VISION_MODEL", "qwen2.5vl:7b")
         else:
             client = _client(p)
             mdl = model or _model_for(p)
-        system = (
-            "Ты — Ayvia AI. Отвечай на языке пользователя; если текста от пользователя нет — "
-            "отвечай ПО-РУССКИ (а если пользователь пишет по-армянски — по-армянски). "
-            "Никогда не отвечай по-английски, если об этом не просили. "
-            "Описывай изображение понятно и по делу: что на нём, объекты, текст, цвета, обстановка. "
-            "Если чего-то не видно — так и скажи."
-        )
+        system = _build_system(vision=True)
     else:
         p = _effective_primary()
         client = _client(p)
         mdl = _pick_local_text_model(messages, model) if p == "local" else (model or _model_for(p))
-        system = (
-            "Ты — Ayvia AI, опытный и честный помощник (разработка, дизайн, тексты, анализ). "
-            "Отвечай понятно и по делу; если чего-то не знаешь — скажи прямо, не выдумывай.\n"
-            "ВАЖНО про язык: пользователь часто пишет по-русски ЛАТИНИЦЕЙ с опечатками (транслит). "
-            "Понимай это как русский и отвечай ПО-РУССКИ. Никогда не принимай транслит за английские слова. "
-            "Примеры: «chto mojes delat» = «что ты умеешь», «sdelay foto» = «сделай фото», "
-            "«napishi kod» = «напиши код», «naydi v internete» = «найди в интернете», «raskaji» = «расскажи». "
-            "Если пишут по-армянски — отвечай по-армянски; по-английски — по-английски.\n"
-            "Что ты умеешь (расскажи, если спрашивают «что можешь делать»): общаться и отвечать на вопросы, "
-            "генерировать картинки, искать в интернете, писать код и собирать проекты в zip, делать мобильные "
-            "приложения, презентации, озвучивать ответы, понимать и описывать фото, управлять браузером-агентом, "
-            "учиться по темам из интернета."
-        )
-        try:  # знания, выученные из интернета (web_learner), как контекст
+        system = _build_system(vision=False)
+        try:
             from web_learner import relevant_context
             _q = next((m.get("content") for m in reversed(messages)
                        if m.get("role") == "user" and isinstance(m.get("content"), str)), "")
             _ctx = relevant_context(_q)
             if _ctx:
-                system += "\n\nЗнания из памяти ИИ (используй, если релевантно теме):\n" + _ctx
+                system += "\n\nЗнания из памяти ИИ:\n" + _ctx
         except Exception:
             pass
     full = [{"role": "system", "content": system}, *messages]
@@ -205,8 +213,7 @@ def chat(messages: list[dict], model: str | None = None, max_tokens: int = 2000,
         frequency_penalty=0.6, presence_penalty=0.4,
         timeout=120 if vision else 90)
     ans = resp.choices[0].message.content or ""
-    import re as _re
-    ans = _re.sub(r"<think>.*?</think>\s*", "", ans, flags=_re.S)
+    ans = re.sub(r"<think>.*?</think>\s*", "", ans, flags=re.S)
     return ans.strip()
 
 def set_provider(provider: str, api_key: str | None = None, model: str | None = None,
@@ -246,11 +253,12 @@ def set_local_vision(model: str):
         _save()
 
 def get_image_engine() -> str:
-    return _state.get("image_engine", "pollinations")
+    return _state.get("image_engine", os.getenv("IMAGE_ENGINE", "sd-node"))
 
 def set_image_engine(engine: str):
     with _lock:
-        _state["image_engine"] = engine if engine in ("pollinations", "comfyui", "sdwebui") else "pollinations"
+        allowed = ("pollinations", "comfyui", "sdwebui", "sd-node", "sdnode")
+        _state["image_engine"] = engine if engine in allowed else "sd-node"
         _save()
 
 def get_voice() -> str:
@@ -268,15 +276,21 @@ def status() -> dict:
         all_voices = list(_voice.PIPER_VOICES.keys())
     except Exception:
         voices_ready, all_voices = [], []
+    try:
+        from identity import get_identity
+        identity = get_identity()
+    except Exception:
+        identity = {}
     return {
         "primary": _effective_primary(),
         "vision_provider": pick_vision(),
         "local_vision": _state.get("local_vision", ""),
         "local_vision_models": ["qwen2.5vl:7b", "llava", "moondream", "llama3.2-vision"],
-        "image_engine": _state.get("image_engine", "pollinations"),
+        "image_engine": get_image_engine(),
         "voice": _state.get("voice", "irina"),
         "voices": all_voices,
         "voices_ready": voices_ready,
+        "identity": identity,
         "providers": [{
             "id": p, "label": PROVIDERS[p]["label"], "vision": PROVIDERS[p]["vision"],
             "needs_key": PROVIDERS[p]["needs_key"], "configured": configured(p),
