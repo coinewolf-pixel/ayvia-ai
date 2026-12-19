@@ -51,6 +51,8 @@ from dataset_trainer import router as train_router  # noqa: E402
 app.include_router(train_router)
 from server_train_hooks import router as vision_router  # noqa: E402
 app.include_router(vision_router)
+from bots_api import router as bots_router  # noqa: E402
+app.include_router(bots_router)
 
 def _admin(key: str):
     if not ADMIN_KEY or key != ADMIN_KEY:
@@ -61,9 +63,12 @@ def root():
     return {
         "service": "Ayvia AI Pro",
         "status": "ok",
+        "local_only": True,
+        "note": "Без обязательного LiveKit/облаков. Мультиботы: /bots",
         "endpoints": [
             "/chat", "/assistant", "/code_task", "/image", "/search",
             "/slides", "/tts", "/ask_law", "/read", "/browse",
+            "/bots", "/bots/{account}/{id}/chat",
             "/github/repos", "/github/file", "/github/publish",
             "/auth/google/login", "/auth/google/callback", "/google/status", "/google/drive",
             "/balance/{id}", "/ledger", "/stats", "/admin/providers", "/docs",
@@ -190,7 +195,6 @@ def code_task_endpoint(body: CodeIn):
 
 @app.get("/preview/{project_id}/{file_path:path}")
 def preview_endpoint(project_id: str, file_path: str = "index.html"):
-    """Живой предпросмотр последнего сгенерированного сайта из data/last_preview/."""
     base = _Path("data/last_preview").resolve()
     target = (base / project_id / (file_path or "index.html")).resolve()
     try:
