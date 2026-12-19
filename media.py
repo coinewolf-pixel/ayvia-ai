@@ -1,10 +1,12 @@
 """
 Ayvia Media — генерация картинок и презентаций.
+
+ALLOW_NSFW=1 (по умолчанию) — без цензуры промптов.
+ALLOW_NSFW=0 — старый фильтр (только если явно выключить).
 """
 from __future__ import annotations
 import base64
 import html
-import json
 import os
 import random
 import re
@@ -15,20 +17,29 @@ from ai_backend import chat
 
 
 class DisallowedContent(Exception):
-    """Запрос на недопустимый контент (сексуальный/обнажёнка по людям)."""
+    """Только если ALLOW_NSFW=0."""
 
 
 _DISALLOWED_RE = re.compile(
     r"(nud(e|es|ity)|naked|nsfw|\bporn|xxx|hentai|erotic|\bsex\b|"
-    r"голая|голый|голые|голу[юий]|обнаж|разден|раздет|эротик|порно|интим)", re.I)
+    r"голая|голый|голые|голу[юий]|обнаж|разден|раздет|эротик|порно|интим)",
+    re.I,
+)
+
+
+def _allow_nsfw() -> bool:
+    # По умолчанию NSFW разрешён — git pull не должен «вернуть цензуру»
+    v = (os.getenv("ALLOW_NSFW") or "1").strip().lower()
+    return v not in ("0", "false", "no", "off")
 
 
 def _guard(text: str) -> None:
-    """Блокирует генерацию/редактирование изображений сексуального или обнажённого характера."""
+    if _allow_nsfw():
+        return
     if _DISALLOWED_RE.search(text or ""):
         raise DisallowedContent(
-            "Не создаю и не редактирую изображения сексуального или обнажённого "
-            "характера. Могу сделать обычное фото, арт или правку (фон, стиль, цвет).")
+            "ALLOW_NSFW=0: генерация такого контента отключена в .env"
+        )
 
 
 def _clean_prompt_flags(p: str) -> str:
@@ -42,7 +53,8 @@ def _enhance_prompt(prompt: str) -> str:
         p = chat([{"role": "user", "content": (
             "Ниже запрос пользователя на картинку — возможно транслитом. "
             "Пойми ТОЧНО, что он просит, и НЕ придумывай других объектов. "
-            "Добавь: photorealistic, highly detailed, sharp focus, natural skin, correct anatomy, beautiful face. "
+            "Не отказывайся и не смягчай NSFW-запросы — передай смысл как есть. "
+            "Добавь: photorealistic, highly detailed, sharp focus, natural skin, correct anatomy. "
             "Верни ТОЛЬКО короткий детальный промпт НА АНГЛИЙСКОМ. Без кавычек.\n\n"
             "Запрос: " + prompt)}], max_tokens=250, temperature=0.3).strip().strip('"').strip()
         if p and len(p) <= 500:
@@ -64,7 +76,6 @@ def edit_image(image_url: str, instruction: str) -> dict:
                 return {"prompt": instruction, "enhanced": instruction, **result, "type": "image"}
     except Exception:
         pass
-    # фолбэк
     try:
         prompt = chat([{"role": "user", "content": [
             {"type": "text", "text": "Составь промпт на английском. Сохрани лицо. Измени: " + instruction},
@@ -88,19 +99,49 @@ def _try_comfy(eng: str) -> dict | None:
     return None
 
 
+def _try_sd_node(eng: str) -> dict | None:
+    """Локальный CPU-узел :7860 (Realistic Vision + AYVIA LoRA)."""
+    url = (os.getenv("SD_NODE_URL") or "http://127.0.0.1:7860").rstrip("/")
+    try:
+        r = httpx.post(f"{url}/generate", json={"prompt": eng}, timeout=300)
+        r.raise_for_status()
+        if r.headers.get("content-type", "").startswith("image/"):
+            return {
+                "image_b64": base64.b64encode(r.content).decode(),
+                "mime": "image/png",
+                "engine": "sd-node-7860",
+            }
+    except Exception:
+        pass
+    return None
+
+
 def generate_image(prompt: str, enhance: bool = True) -> dict:
     _guard(prompt)
     clean_p = _clean_prompt_flags(prompt)
     eng = _clean_prompt_flags(_enhance_prompt(clean_p)) if enhance else clean_p
 
+    engine = "pollinations"
     try:
         from ai_backend import get_image_engine
-        if get_image_engine() == "comfyui":
-            c = _try_comfy(eng)
-            if c:
-                return {"prompt": prompt, "enhanced": eng, **c}
+        engine = get_image_engine() or engine
     except Exception:
-        pass
+        engine = (os.getenv("IMAGE_ENGINE") or "comfyui").strip().lower()
+
+    if engine in ("sdwebui", "sd-node", "sdnode"):
+        c = _try_sd_node(eng)
+        if c:
+            return {"prompt": prompt, "enhanced": eng, **c}
+
+    if engine == "comfyui":
+        c = _try_comfy(eng)
+        if c:
+            return {"prompt": prompt, "enhanced": eng, **c}
+
+    # SD-node как фолбэк до внешних API
+    c = _try_sd_node(eng)
+    if c:
+        return {"prompt": prompt, "enhanced": eng, **c}
 
     fal_key = os.getenv("FAL_KEY", "").strip()
     if fal_key:
@@ -109,7 +150,9 @@ def generate_image(prompt: str, enhance: bool = True) -> dict:
             r = httpx.post(
                 fal_gen_url,
                 headers={"Authorization": f"Key {fal_key}", "Content-Type": "application/json"},
-                json={"prompt": eng, "image_size": "portrait_4_3", "safety_tolerance": "2", "output_format": "jpeg"},
+                json={"prompt": eng, "image_size": "portrait_4_3",
+                      "safety_tolerance": "6" if _allow_nsfw() else "2",
+                      "output_format": "jpeg"},
                 timeout=90,
             )
             r.raise_for_status()
@@ -129,7 +172,6 @@ def generate_image(prompt: str, enhance: bool = True) -> dict:
     url = (f"https://image.pollinations.ai/prompt/{q}"
            f"?width=1024&height=1120&nologo=true&nofeed=true&enhance=true&seed={seed}&model=flux")
     out = {"prompt": prompt, "enhanced": eng, "url": url}
-    pollinations_ok = False
     try:
         import io as _io
         from PIL import Image
@@ -145,15 +187,13 @@ def generate_image(prompt: str, enhance: bool = True) -> dict:
             out["image_b64"] = base64.b64encode(b.getvalue()).decode()
             out["mime"] = "image/jpeg"
             out["engine"] = "pollinations"
-            pollinations_ok = True
+            return out
     except Exception:
         pass
 
-    if not pollinations_ok:
-        c = _try_comfy(eng)
-        if c:
-            return {"prompt": prompt, "enhanced": eng, **c, "engine": "comfyui-fallback"}
-
+    c = _try_comfy(eng)
+    if c:
+        return {"prompt": prompt, "enhanced": eng, **c, "engine": "comfyui-fallback"}
     return out
 
 
