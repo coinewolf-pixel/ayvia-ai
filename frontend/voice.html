@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>AYVIA Voice</title>
+<style>
+  body{font-family:system-ui,sans-serif;background:#0b0d12;color:#e8e8ef;margin:0;padding:24px}
+  .card{max-width:560px;margin:0 auto;background:#141824;border-radius:16px;padding:20px;border:1px solid #2a3144}
+  h1{font-size:1.25rem;margin:0 0 12px}
+  input,button,select{width:100%;padding:10px;margin:6px 0;border-radius:8px;border:1px solid #333;background:#0b0d12;color:#eee}
+  button{background:#5b7cfa;border:none;cursor:pointer;font-weight:600}
+  button.sec{background:#2a3144}
+  #log{white-space:pre-wrap;font-size:13px;max-height:240px;overflow:auto;background:#0b0d12;padding:10px;border-radius:8px}
+  .ok{color:#6dffa8}.err{color:#ff8b8b}
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>AYVIA Voice Interface</h1>
+  <p style="opacity:.7;font-size:13px">Локальный TTS (Piper) + chat API. WebRTC signaling: <code>/ws/signal/room1</code></p>
+  <input id="key" placeholder="API key (ayv_...) после /v1/auth/register"/>
+  <select id="voice">
+    <option value="irina">irina — soft</option>
+    <option value="denis">denis — serious</option>
+    <option value="ruslan">ruslan — cynical</option>
+  </select>
+  <input id="msg" placeholder="Скажи или напиши..."/>
+  <button onclick="sendText()">Отправить в Brain</button>
+  <button class="sec" onclick="speakLast()">Озвучить ответ (Piper)</button>
+  <div id="log"></div>
+</div>
+<script>
+const API = location.origin;
+let lastAnswer = '';
+function log(t, cls){const el=document.getElementById('log'); el.innerHTML += `<div class="${cls||''}">${t}</div>`; el.scrollTop=el.scrollHeight;}
+async function sendText(){
+  const key=document.getElementById('key').value.trim();
+  const text=document.getElementById('msg').value.trim();
+  if(!text)return;
+  log('→ '+text);
+  try{
+    const r=await fetch(API+'/v1/chat',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+key},body:JSON.stringify({messages:[{role:'user',content:text}]})});
+    const d=await r.json();
+    if(!r.ok) throw new Error(d.detail||JSON.stringify(d));
+    lastAnswer=d.answer||'';
+    log('← '+lastAnswer,'ok');
+  }catch(e){log(String(e),'err');}
+}
+async function speakLast(){
+  if(!lastAnswer)return;
+  const key=document.getElementById('key').value.trim();
+  const voice=document.getElementById('voice').value;
+  try{
+    const r=await fetch(API+'/v1/tts',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+key},body:JSON.stringify({text:lastAnswer,voice})});
+    const d=await r.json();
+    if(!r.ok) throw new Error(d.detail||JSON.stringify(d));
+    const src='data:'+(d.mime||'audio/wav')+';base64,'+d.audio_b64;
+    const a=new Audio(src); a.play();
+    log('TTS engine='+(d.engine||'?')+' local='+d.local,'ok');
+  }catch(e){log(String(e),'err');}
+}
+</script>
+</body>
+</html>
