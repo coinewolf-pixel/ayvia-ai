@@ -1,0 +1,26 @@
+[Unit]
+Description=AYVIA SD CPU Image Node (Realistic Vision + LCM + LoRA :7860)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ayvia
+Group=ayvia
+WorkingDirectory=/home/ayvia/ayvia_image_node
+Environment=PATH=/home/ayvia/ayvia_image_node/.venv_sd/bin:/usr/local/bin:/usr/bin:/bin
+Environment=HF_HOME=/home/ayvia/ayvia_image_node/models_sd15
+# Токен HF (если модель private) — лучше в EnvironmentFile:
+EnvironmentFile=-/home/ayvia/ayvia_image_node/.env
+ExecStart=/home/ayvia/ayvia_image_node/.venv_sd/bin/python /home/ayvia/ayvia_image_node/sd_node.py
+Restart=always
+RestartSec=5
+# Первый старт тянет веса — даём время
+TimeoutStartSec=0
+
+# Ограничения, чтобы не убил весь сервер
+Nice=10
+MemoryMax=20G
+
+[Install]
+WantedBy=multi-user.target
