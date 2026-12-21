@@ -1,0 +1,21 @@
+/* AYVIA mobile — подключать после основных стилей */
+@media (max-width: 768px) {
+  body { font-size: 16px; -webkit-text-size-adjust: 100%; }
+  input, textarea, button, select {
+    font-size: 16px !important; /* без авто-зума iOS */
+    min-height: 44px;
+  }
+  #chat, .chat, .messages {
+    padding-bottom: calc(80px + env(safe-area-inset-bottom, 0px));
+  }
+  .composer, .input-row, footer.bar {
+    position: sticky;
+    bottom: 0;
+    padding-bottom: env(safe-area-inset-bottom, 8px);
+  }
+  img, video {
+    max-width: 100%;
+    height: auto;
+    border-radius: 12px;
+  }
+}
