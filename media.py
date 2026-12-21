@@ -1,8 +1,6 @@
 """
 Ayvia Media — генерация картинок и презентаций.
-
-ALLOW_NSFW=1 (по умолчанию) — без цензуры промптов.
-ALLOW_NSFW=0 — старый фильтр (только если явно выключить).
+ALLOW_NSFW=1 — без цензуры. Режиссёр: лицо/фигура не мутировать без запроса.
 """
 from __future__ import annotations
 import base64
@@ -28,7 +26,6 @@ _DISALLOWED_RE = re.compile(
 
 
 def _allow_nsfw() -> bool:
-    # По умолчанию NSFW разрешён — git pull не должен «вернуть цензуру»
     v = (os.getenv("ALLOW_NSFW") or "1").strip().lower()
     return v not in ("0", "false", "no", "off")
 
@@ -45,45 +42,73 @@ def _guard(text: str) -> None:
 def _clean_prompt_flags(p: str) -> str:
     p = re.sub(r"--\w+\s+[\w.:-]+", "", p)
     p = re.sub(r"\s+", " ", p).strip()
-    return p[:420]
+    return p[:480]
 
 
 def _enhance_prompt(prompt: str) -> str:
     try:
         p = chat([{"role": "user", "content": (
-            "Ниже запрос пользователя на картинку — возможно транслитом. "
-            "Пойми ТОЧНО, что он просит, и НЕ придумывай других объектов. "
-            "Не отказывайся и не смягчай NSFW-запросы — передай смысл как есть. "
-            "Добавь: photorealistic, highly detailed, sharp focus, natural skin, correct anatomy. "
-            "Верни ТОЛЬКО короткий детальный промпт НА АНГЛИЙСКОМ. Без кавычек.\n\n"
-            "Запрос: " + prompt)}], max_tokens=250, temperature=0.3).strip().strip('"').strip()
-        if p and len(p) <= 500:
+            "Запрос на картинку (возможен транслит). Передай смысл ТОЧНО, не смягчай NSFW. "
+            "Добавь качество: photorealistic, highly detailed, natural skin texture, "
+            "correct anatomy, sharp focus, 8k. НЕ добавляй чужое лицо/другого человека. "
+            "Верни ТОЛЬКО английский промпт, без кавычек.\n\nЗапрос: " + prompt
+        )}], max_tokens=280, temperature=0.25).strip().strip('"').strip()
+        if p and len(p) <= 550:
             return p
     except Exception:
         pass
     return prompt
 
 
+def _enhance_edit_prompt(instruction: str) -> str:
+    """Промпт для img2img: жёсткий identity lock."""
+    base = (
+        f"{instruction}. same person, same face, same identity, preserve facial features, "
+        "preserve body proportions, natural skin, no face morph, no different person, "
+        "photorealistic, highly detailed"
+    )
+    try:
+        p = chat([{"role": "user", "content": (
+            "Составь ENGLISH img2img prompt. MUST keep the same face and person. "
+            "Change ONLY what is asked. Add: same face, identity lock, natural skin. "
+            "Return ONLY the prompt.\n\nEdit request: " + instruction
+        )}], max_tokens=200, temperature=0.2).strip().strip('"').strip()
+        if p and "face" in p.lower():
+            return p[:500]
+    except Exception:
+        pass
+    return base[:500]
+
+
 def edit_image(image_url: str, instruction: str) -> dict:
-    """Редактирование через ComfyUI img2img (сохраняет лицо лучше)."""
+    """Редактирование: ComfyUI img2img, низкий denoise, сохранение лица."""
     _guard(instruction)
+    eng = _enhance_edit_prompt(instruction)
     try:
         import comfy
         if comfy.available():
             b64 = image_url.split(",")[-1] if "," in image_url else image_url
-            result = comfy.edit(b64, instruction, denoise=0.55)
+            # denoise 0.45–0.55 — меньше «мутации» лица
+            denoise = float(os.getenv("COMFY_EDIT_DENOISE", "0.48"))
+            result = comfy.edit(b64, eng, denoise=denoise)
             if result and result.get("image_b64"):
-                return {"prompt": instruction, "enhanced": instruction, **result, "type": "image"}
+                return {"prompt": instruction, "enhanced": eng, **result, "type": "image"}
     except Exception:
         pass
     try:
         prompt = chat([{"role": "user", "content": [
-            {"type": "text", "text": "Составь промпт на английском. Сохрани лицо. Измени: " + instruction},
-            {"type": "image_url", "image_url": {"url": image_url}}]}], vision=True, max_tokens=200).strip()
+            {"type": "text", "text": (
+                "English edit prompt only. Keep SAME face and person. Change: " + instruction
+            )},
+            {"type": "image_url", "image_url": {"url": image_url}}]}],
+            vision=True, max_tokens=200).strip()
+        if prompt:
+            eng = prompt
     except Exception:
-        prompt = instruction
-    out = generate_image(prompt, enhance=False)
+        pass
+    out = generate_image(eng, enhance=False)
     out["instruction"] = instruction
+    out["enhanced"] = eng
     return out
 
 
@@ -100,7 +125,6 @@ def _try_comfy(eng: str) -> dict | None:
 
 
 def _try_sd_node(eng: str) -> dict | None:
-    """Локальный CPU-узел :7860 (Realistic Vision + AYVIA LoRA)."""
     url = (os.getenv("SD_NODE_URL") or "http://127.0.0.1:7860").rstrip("/")
     try:
         r = httpx.post(f"{url}/generate", json={"prompt": eng}, timeout=300)
@@ -138,7 +162,6 @@ def generate_image(prompt: str, enhance: bool = True) -> dict:
         if c:
             return {"prompt": prompt, "enhanced": eng, **c}
 
-    # SD-node как фолбэк до внешних API
     c = _try_sd_node(eng)
     if c:
         return {"prompt": prompt, "enhanced": eng, **c}
@@ -183,7 +206,7 @@ def generate_image(prompt: str, enhance: bool = True) -> dict:
             w, h = im.size
             im = im.crop((0, 0, w, min(w, h)))
             b = _io.BytesIO()
-            im.save(b, "JPEG", quality=90)
+            im.save(b, "JPEG", quality=92)
             out["image_b64"] = base64.b64encode(b.getvalue()).decode()
             out["mime"] = "image/jpeg"
             out["engine"] = "pollinations"
@@ -203,7 +226,7 @@ SLIDES_SYSTEM = (
     "SUBTITLE: короткий подзаголовок\n"
     "---SLIDE: Заголовок слайда 1---\n"
     "- короткий пункт\n"
-    "Сделай 6-10 слайдов. Язык — как у пользователя."
+    "Сделай 6-10 слайдов. Язык — как у пользователя. Не выдумывай факты."
 )
 
 
@@ -258,7 +281,7 @@ def _render_reveal(data: dict) -> str:
 
 def make_slides(topic: str) -> dict:
     raw = chat([{"role": "system", "content": SLIDES_SYSTEM},
-                {"role": "user", "content": topic}], max_tokens=2500, temperature=0.5)
+                {"role": "user", "content": topic}], max_tokens=2500, temperature=0.4)
     data = _parse_slides(raw)
     if not data.get("slides"):
         data = {"title": topic[:60], "subtitle": "",
