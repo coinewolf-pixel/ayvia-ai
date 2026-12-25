@@ -6,6 +6,7 @@ Model: SG161222/RealVisXL_V4.0_Lightning.
 Endpoints: GET /health, GET /status, POST /generate, POST /edit (img2img).
 """
 import base64
+import gc
 import inspect
 import io
 import json
@@ -53,6 +54,7 @@ def _load_sdxl_pipe():
         "variant": "fp16",
         "use_safetensors": True,
         "cache_dir": str(CACHE_DIR),
+        "low_cpu_mem_usage": True,
         **_dtype_kwargs(),
     }
     try:
@@ -77,9 +79,14 @@ pipe.scheduler = DPMSolverMultistepScheduler.from_config(
 pipe.to(DEVICE)
 if DEVICE == "cuda" and hasattr(pipe, "upcast_vae"):
     pipe.upcast_vae()
-pipe.enable_attention_slicing()
+try:
+    pipe.enable_attention_slicing(1)
+except Exception:
+    pipe.enable_attention_slicing()
 if hasattr(pipe, "vae") and hasattr(pipe.vae, "enable_tiling"):
     pipe.vae.enable_tiling()
+if hasattr(pipe, "vae") and hasattr(pipe.vae, "enable_slicing"):
+    pipe.vae.enable_slicing()
 img2img_pipe = StableDiffusionXLImg2ImgPipeline.from_pipe(pipe)
 
 print(
@@ -133,14 +140,22 @@ def _round8(value, default: int) -> int:
     return max(8, v) // 8 * 8
 
 
+def _default_max_side() -> int:
+    return 768 if DEVICE == "cpu" else 1024
+
+
 def _pick_size(prompt: str, body: dict) -> tuple[int, int]:
     low = prompt.lower()
-    if any(k in low for k in ("vertical", "portrait", "портрет")):
-        w, h = 832, 1024
-    elif any(k in low for k in ("wide", "cinematic", "landscape", "пейзаж")):
-        w, h = 1024, 832
+    if DEVICE == "cpu":
+        portrait, landscape, square = (768, 960), (960, 768), (768, 768)
     else:
-        w, h = 896, 896
+        portrait, landscape, square = (832, 1024), (1024, 832), (1024, 1024)
+    if any(k in low for k in ("vertical", "portrait", "портрет")):
+        w, h = portrait
+    elif any(k in low for k in ("wide", "cinematic", "landscape", "пейзаж")):
+        w, h = landscape
+    else:
+        w, h = square
     if "width" in body:
         w = _round8(body.get("width"), w)
     if "height" in body:
@@ -148,7 +163,9 @@ def _pick_size(prompt: str, body: dict) -> tuple[int, int]:
     return w, h
 
 
-def _fit_size(im: Image.Image, max_side: int = 1024) -> Image.Image:
+def _fit_size(im: Image.Image, max_side: int | None = None) -> Image.Image:
+    if max_side is None:
+        max_side = _default_max_side()
     w, h = im.size
     scale = min(max_side / max(w, h), 1.0)
     nw = max(256, int(w * scale) // 8 * 8)
@@ -198,15 +215,16 @@ class Handler(BaseHTTPRequestHandler):
             seed = _parse_seed(body.get("seed"))
             g = torch.Generator(DEVICE).manual_seed(seed)
             with _lock:
-                img = pipe(
-                    prompt=full_p,
-                    negative_prompt=use_neg,
-                    num_inference_steps=steps,
-                    guidance_scale=cfg,
-                    width=w,
-                    height=h,
-                    generator=g,
-                ).images[0]
+                with torch.inference_mode():
+                    img = pipe(
+                        prompt=full_p,
+                        negative_prompt=use_neg,
+                        num_inference_steps=steps,
+                        guidance_scale=cfg,
+                        width=w,
+                        height=h,
+                        generator=g,
+                    ).images[0]
             self._send_png(img)
             return
 
@@ -223,19 +241,23 @@ class Handler(BaseHTTPRequestHandler):
             steps = int(body.get("steps", DEFAULT_STEPS))
             cfg = float(body.get("cfg", DEFAULT_CFG))
             full_p, use_neg, _is_col = _build_prompt(p)
-            src = _fit_size(Image.open(io.BytesIO(base64.b64decode(img_b64))).convert("RGB"))
+            src = _fit_size(
+                Image.open(io.BytesIO(base64.b64decode(img_b64))).convert("RGB"),
+                max_side=_default_max_side(),
+            )
             seed = _parse_seed(body.get("seed"))
             g = torch.Generator(DEVICE).manual_seed(seed)
             with _lock:
-                img = img2img_pipe(
-                    prompt=full_p,
-                    negative_prompt=use_neg,
-                    image=src,
-                    strength=max(0.15, min(0.85, denoise)),
-                    num_inference_steps=steps,
-                    guidance_scale=cfg,
-                    generator=g,
-                ).images[0]
+                with torch.inference_mode():
+                    img = img2img_pipe(
+                        prompt=full_p,
+                        negative_prompt=use_neg,
+                        image=src,
+                        strength=max(0.15, min(0.85, denoise)),
+                        num_inference_steps=steps,
+                        guidance_scale=cfg,
+                        generator=g,
+                    ).images[0]
             self._send_png(img)
             return
 
@@ -246,6 +268,8 @@ class Handler(BaseHTTPRequestHandler):
         buf = io.BytesIO()
         img.save(buf, format="PNG")
         data = buf.getvalue()
+        buf.close()
+        gc.collect()
         self.send_response(200)
         self.send_header("Content-Type", "image/png")
         self.send_header("Content-Length", str(len(data)))

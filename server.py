@@ -4,6 +4,7 @@ Ayvia AI — обновлённый сервер-координатор (FastAPI
 from __future__ import annotations
 import _env  # noqa: загружает .env
 import os
+import re
 import httpx
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -100,6 +101,7 @@ class AssistIn(BaseModel):
     account_id: str | None = None
     user_id: str | None = None
     session_id: str | None = None
+    chat_id: str | None = None
     bot_id: str | None = None
     background: bool = False
     photo_model_id: str | None = None
@@ -118,6 +120,7 @@ class ImageIn(BaseModel):
     seed: int | None = None
     background: bool = False
     session_id: str | None = None
+    chat_id: str | None = None
     bot_id: str | None = None
 
 class EditIn(BaseModel):
@@ -128,6 +131,10 @@ class EditIn(BaseModel):
     user_id: str | None = None
     photo_model_id: str | None = None
     seed: int | None = None
+    background: bool = False
+    session_id: str | None = None
+    chat_id: str | None = None
+    bot_id: str | None = None
 
 class SearchIn(BaseModel):
     query: str
@@ -209,6 +216,66 @@ def _account(body, user: dict) -> str:
     return user["id"]
 
 
+def _session_id(body) -> str | None:
+    sid = getattr(body, "session_id", None) or getattr(body, "chat_id", None)
+    sid = (sid or "").strip()
+    return sid or None
+
+
+_DESCRIBE_PHOTO_RE = re.compile(
+    r"(опиши|что\s+(на|изображ)|describe|what('s| is)\s+(on|in)|анализ\s+фото|"
+    r"who is|кто\s+(на|это)|где\s+на\s+фото)",
+    re.I,
+)
+_EDIT_PHOTO_RE = re.compile(
+    r"(измен|помен|замен|добав|убер|перекрас|сделай|фон|edit|удали|надень|надет|"
+    r"очки|шапк|achki|ochki|naden|nadet|shapku|glasses|wear|put on|remove|\badd\b)",
+    re.I,
+)
+
+
+def _wants_photo_edit(text: str) -> bool:
+    t = (text or "").strip()
+    if not t:
+        return False
+    if _DESCRIBE_PHOTO_RE.search(t):
+        return False
+    if _EDIT_PHOTO_RE.search(t):
+        return True
+    if t.endswith(("?", "？")):
+        return False
+    if re.match(r"^(что|как|кто|где|зачем|почему|why|what|how|who)\b", t, re.I):
+        return False
+    return True
+
+
+def _last_user_image(messages: list[dict]) -> str | None:
+    for m in reversed(messages or []):
+        if m.get("role") != "user":
+            continue
+        c = m.get("content")
+        if isinstance(c, list):
+            for p in c:
+                if isinstance(p, dict) and p.get("type") == "image_url":
+                    url = ((p.get("image_url") or {}) if isinstance(p.get("image_url"), dict) else {}).get("url")
+                    if url:
+                        return url
+        elif isinstance(c, str) and c.startswith("data:image"):
+            return c
+    return None
+
+
+def _task_response(uid: str, task: dict, session_id: str | None) -> dict:
+    return {
+        "ok": True,
+        "type": "task",
+        "task": task,
+        "task_id": task.get("id"),
+        "session_id": session_id or task.get("session_id"),
+        "user_id": uid,
+    }
+
+
 def _persist_assistant(uid: str, body, user_text: str, answer_obj) -> str | None:
     try:
         import chat_persist as cp
@@ -228,7 +295,7 @@ def _persist_assistant(uid: str, body, user_text: str, answer_obj) -> str | None
                         uid,
                         answer_obj.get("image_b64"),
                         mime=answer_obj.get("mime") or "image/png",
-                        session_id=getattr(body, "session_id", None),
+                        session_id=_session_id(body),
                         bot_id=getattr(body, "bot_id", None),
                         kind="image",
                     )
@@ -242,7 +309,7 @@ def _persist_assistant(uid: str, body, user_text: str, answer_obj) -> str | None
             assistant_content = str(answer_obj)
         sid = cp.record_turn(
             uid,
-            getattr(body, "session_id", None),
+            _session_id(body),
             user_text,
             assistant_content,
             bot_id=getattr(body, "bot_id", None),
@@ -253,7 +320,7 @@ def _persist_assistant(uid: str, body, user_text: str, answer_obj) -> str | None
         raise HTTPException(404, "чат не найден")
     except Exception as e:
         print(f"[persist] {e}")
-        return getattr(body, "session_id", None)
+        return _session_id(body)
 
 @app.post("/chat")
 def chat_endpoint(body: ChatIn, user: dict = Depends(current_user)):
@@ -321,17 +388,21 @@ def tts_endpoint(body: TtsIn):
         raise HTTPException(502, f"озвучка недоступна: {e}")
 
 @app.post("/image")
+@app.post("/api/image/generate")
 def image_endpoint(body: ImageIn, user: dict = Depends(current_user)):
     uid = _account(body, user)
+    sid = _session_id(body)
     if body.background:
         try:
-            from task_runner import enqueue
-            task = enqueue(
-                uid, "image",
-                {"prompt": body.prompt, "photo_model_id": body.photo_model_id, "seed": body.seed},
-                bot_id=body.bot_id, session_id=body.session_id,
+            import bg_tasks
+            task = bg_tasks.enqueue_image(
+                uid, body.prompt,
+                photo_model_id=body.photo_model_id, seed=body.seed,
+                bot_id=body.bot_id, session_id=sid, chat_id=body.chat_id,
             )
-            return {"ok": True, "type": "task", "task": task, "user_id": uid}
+            return _task_response(uid, task, sid)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
         except Exception as e:
             raise HTTPException(502, f"не удалось поставить задачу: {e}")
     try:
@@ -350,8 +421,23 @@ def image_endpoint(body: ImageIn, user: dict = Depends(current_user)):
     return out
 
 @app.post("/edit")
+@app.post("/api/image/edit")
 def edit_endpoint(body: EditIn, user: dict = Depends(current_user)):
     uid = _account(body, user)
+    sid = _session_id(body)
+    if body.background:
+        try:
+            import bg_tasks
+            task = bg_tasks.enqueue_image_edit(
+                uid, body.image, body.instruction,
+                photo_model_id=body.photo_model_id, seed=body.seed,
+                bot_id=body.bot_id, session_id=sid, chat_id=body.chat_id,
+            )
+            return _task_response(uid, task, sid)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        except Exception as e:
+            raise HTTPException(502, f"не удалось поставить задачу: {e}")
     try:
         from media import edit_image
         out = edit_image(
@@ -473,12 +559,20 @@ def _last_user_text(messages: list[dict]) -> str:
     return ""
 
 def _enqueue_bg(uid: str, body: AssistIn, kind: str, payload: dict) -> dict:
-    from task_runner import enqueue
-    task = enqueue(
-        uid, kind, payload,
-        bot_id=body.bot_id, session_id=body.session_id,
-    )
-    return {"type": "task", "task": task, "task_id": task.get("id"), "session_id": body.session_id, "user_id": uid}
+    sid = _session_id(body)
+    if kind in ("image", "edit", "image_edit"):
+        import bg_tasks
+        task = bg_tasks.enqueue_photo(
+            uid, kind, payload,
+            bot_id=body.bot_id, session_id=sid, chat_id=body.chat_id,
+        )
+    else:
+        from task_runner import enqueue
+        task = enqueue(
+            uid, kind, payload,
+            bot_id=body.bot_id, session_id=sid,
+        )
+    return _task_response(uid, task, sid)
 
 
 @app.post("/assistant")
@@ -497,6 +591,19 @@ def assistant_endpoint(body: AssistIn, user: dict = Depends(current_user)):
             raise HTTPException(502, f"ошибка модели: {e}")
 
     if _has_image(body.messages):
+        attached = _last_user_image(body.messages)
+        if attached and _wants_photo_edit(text):
+            try:
+                return _enqueue_bg(uid, body, "image_edit", {
+                    "image": attached,
+                    "instruction": text,
+                    "prompt": text,
+                    "photo_model_id": body.photo_model_id,
+                })
+            except ValueError as e:
+                raise HTTPException(400, str(e))
+            except Exception as e:
+                raise HTTPException(502, f"не удалось поставить задачу: {e}")
         try:
             ans = chat(body.messages, vision=True)
             sid = _persist_assistant(uid, body, text, ans)
@@ -556,7 +663,8 @@ def assistant_endpoint(body: AssistIn, user: dict = Depends(current_user)):
             _credit(body.served_by, "code", 2.0, "код/zip")
             return out
         if intent == "image":
-            if body.background:
+            # Чат всегда в фоне: CPU SDXL занимает 90–240с, Cloudflare рвёт запрос на 100с.
+            if body.background or _session_id(body):
                 return _enqueue_bg(uid, body, "image", {
                     "prompt": text, "photo_model_id": body.photo_model_id,
                 })
@@ -705,3 +813,48 @@ def admin_set_providers(body: ProviderIn):
     except ValueError as e:
         raise HTTPException(400, str(e))
     return {"ok": True, "status": providers_status()}
+
+
+_WEB_DIR = _Path(__file__).resolve().parent / "web"
+_STATIC_CACHE = {
+    "app.html": ("text/html; charset=utf-8", "no-store"),
+    "app.css": ("text/css; charset=utf-8", "no-cache, must-revalidate"),
+    "mobile.css": ("text/css; charset=utf-8", "no-cache, must-revalidate"),
+    "app.js": ("application/javascript; charset=utf-8", "no-cache, must-revalidate"),
+}
+
+
+def _studio_static(name: str) -> FileResponse:
+    meta = _STATIC_CACHE.get(name)
+    path = (_WEB_DIR / name).resolve()
+    if not meta or not path.is_file() or path.parent != _WEB_DIR.resolve():
+        raise HTTPException(404, "файл не найден")
+    media, cache = meta
+    return FileResponse(
+        str(path),
+        media_type=media,
+        headers={
+            "Cache-Control": cache,
+            "Pragma": "no-cache",
+        },
+    )
+
+
+@app.get("/app.html")
+def studio_app_html():
+    return _studio_static("app.html")
+
+
+@app.get("/app.css")
+def studio_app_css():
+    return _studio_static("app.css")
+
+
+@app.get("/mobile.css")
+def studio_mobile_css():
+    return _studio_static("mobile.css")
+
+
+@app.get("/app.js")
+def studio_app_js():
+    return _studio_static("app.js")

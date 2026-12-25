@@ -52,7 +52,16 @@ img{max-width:100%}
 .user-menu button:hover{background:var(--card2)}
 
 .side-scroll,.insp-scroll,.thread{flex:1 1 auto;min-height:0;overflow-x:hidden;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;touch-action:pan-x pan-y}
-.side-scroll,.insp-scroll{padding:0 10px 16px}
+.side-scroll,.insp-scroll{padding:0 12px 16px;box-sizing:border-box}
+.side-scroll{overflow-x:hidden;touch-action:pan-y;min-width:0}
+.side-scroll .nav-item,
+.side-scroll .sec,
+.side-scroll .sec-h,
+.side-scroll .list,
+.side-scroll .item,
+.side-scroll .empty{max-width:100%;margin-left:0;margin-right:0;box-sizing:border-box}
+.side-scroll .sec-h{padding-left:4px;padding-right:4px}
+.side-scroll .item{padding-left:8px;padding-right:8px}
 .side-scroll::-webkit-scrollbar,.insp-scroll::-webkit-scrollbar,.thread::-webkit-scrollbar,.gallery::-webkit-scrollbar,.modal::-webkit-scrollbar,.overlay::-webkit-scrollbar{width:6px;height:6px}
 .side-scroll::-webkit-scrollbar-thumb,.insp-scroll::-webkit-scrollbar-thumb,.thread::-webkit-scrollbar-thumb,.gallery::-webkit-scrollbar-thumb{background:#232838;border-radius:8px}
 

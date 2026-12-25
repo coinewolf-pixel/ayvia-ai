@@ -18,7 +18,8 @@ _wake = threading.Event()
 _thread: threading.Thread | None = None
 _executors: dict[str, Callable[[dict], dict]] = {}
 
-VALID_KINDS = ("image", "edit", "search", "slides", "research", "chat", "learn")
+VALID_KINDS = ("image", "edit", "image_edit", "search", "slides", "research", "chat", "learn")
+IMAGE_KINDS = ("image", "edit", "image_edit")
 
 
 def register(kind: str, fn: Callable[[dict], dict]) -> None:
@@ -32,8 +33,11 @@ def _default_executors() -> None:
     def run_image(task: dict) -> dict:
         from media import generate_image
         p = store.loads(task["payload_json"], {}) or {}
+        prompt = p.get("prompt") or ""
+        if not str(prompt).strip():
+            raise RuntimeError("нет prompt для генерации фото")
         return generate_image(
-            p.get("prompt") or "",
+            prompt,
             enhance=p.get("enhance", True),
             seed=p.get("seed"),
             account_id=task.get("account_id"),
@@ -43,9 +47,15 @@ def _default_executors() -> None:
     def run_edit(task: dict) -> dict:
         from media import edit_image
         p = store.loads(task["payload_json"], {}) or {}
+        image = p.get("image") or ""
+        instruction = p.get("instruction") or p.get("prompt") or ""
+        if not str(image).strip():
+            raise RuntimeError("нет исходного изображения для редактирования")
+        if not str(instruction).strip():
+            raise RuntimeError("нет инструкции для редактирования фото")
         return edit_image(
-            p.get("image") or "",
-            p.get("instruction") or p.get("prompt") or "",
+            image,
+            instruction,
             seed=p.get("seed"),
             account_id=task.get("account_id"),
             photo_model_id=p.get("photo_model_id"),
@@ -87,6 +97,7 @@ def _default_executors() -> None:
 
     register("image", run_image)
     register("edit", run_edit)
+    register("image_edit", run_edit)
     register("search", run_search)
     register("slides", run_slides)
     register("research", run_research)
@@ -234,7 +245,7 @@ def _land_result(task: dict, result: dict) -> None:
 
     summary = ""
     extra: dict[str, Any] = {"task_id": task["id"], "kind": kind}
-    if kind in ("image", "edit"):
+    if kind in IMAGE_KINDS:
         summary = f"[фото:{kind}] {clip(str(prompt), 180)}"
         extra["image"] = True
         extra["mime"] = result.get("mime")
@@ -295,8 +306,9 @@ def run_once() -> dict | None:
         result = fn(task) or {}
         if not isinstance(result, dict):
             result = {"answer": str(result)}
-        _finish(task["id"], "done", result=result)
+        # Сначала кладём результат в чат, потом status=done — UI после poll сразу видит историю.
         _land_result(task, result)
+        _finish(task["id"], "done", result=result)
         return get_task(task["id"])
     except Exception as e:
         err = f"{type(e).__name__}: {e}"
@@ -320,8 +332,10 @@ def _loop() -> None:
 
 def start_worker() -> None:
     global _worker_started, _thread
-    if _worker_started:
+    if _worker_started and _thread is not None and _thread.is_alive():
         return
+    if _thread is not None and _thread.is_alive():
+        stop_worker()
     _default_executors()
     try:
         store.init()
@@ -336,10 +350,15 @@ def start_worker() -> None:
 
 
 def stop_worker() -> None:
-    global _worker_started
+    global _worker_started, _thread
     _stop.set()
     _wake.set()
+    th = _thread
+    if th is not None and th.is_alive() and threading.current_thread() is not th:
+        th.join(timeout=2.0)
     _worker_started = False
+    if th is None or not th.is_alive():
+        _thread = None
 
 
 def reset_for_tests() -> None:
