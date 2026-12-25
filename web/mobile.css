@@ -1,16 +1,36 @@
 /* AYVIA mobile — подключать после основных стилей */
 @media (max-width: 768px) {
-  body { font-size: 16px; -webkit-text-size-adjust: 100%; }
+  html, body {
+    height: 100%;
+    height: 100dvh;
+    max-height: 100dvh;
+    overflow: hidden;
+    font-size: 16px;
+    -webkit-text-size-adjust: 100%;
+  }
   input, textarea, button, select {
     font-size: 16px !important; /* без авто-зума iOS */
     min-height: 44px;
   }
-  #chat, .chat, .messages {
-    padding-bottom: calc(80px + env(safe-area-inset-bottom, 0px));
+  .app, .workspace, .sidebar, .inspector {
+    min-height: 0;
+    max-height: 100dvh;
+  }
+  .side-scroll, .insp-scroll, .thread, .modal, .overlay.on {
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+    touch-action: pan-x pan-y;
+  }
+  #chat, .chat, .messages, #messages, .thread {
+    padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+  }
+  .composer-wrap {
+    padding-bottom: calc(12px + env(safe-area-inset-bottom, 8px));
   }
   .composer, .input-row, footer.bar {
-    position: sticky;
-    bottom: 0;
+    position: relative;
+    bottom: auto;
     padding-bottom: env(safe-area-inset-bottom, 8px);
   }
   img, video {
