@@ -83,8 +83,9 @@ from dataset_trainer import router as train_router  # noqa: E402
 app.include_router(train_router)
 from server_train_hooks import router as vision_router  # noqa: E402
 app.include_router(vision_router)
-from bots_api import router as bots_router  # noqa: E402
+from bots_api import router as bots_router, api_router as bots_api_router  # noqa: E402
 app.include_router(bots_router)
+app.include_router(bots_api_router)
 from core_api import mount_core  # noqa: E402
 mount_core(app)
 from auth_api import current_user, scoped_user_id  # noqa: E402
@@ -627,26 +628,29 @@ def _persist_user_prompt(uid: str, body, user_text: str) -> str | None:
 def _bot_photo_payload(uid: str, bot_id: str, text: str, photo_model_id: str | None) -> dict:
     import bots_manager as bm
     import named_photo_models as npm
+    from bot_identity import build_self_photo_prompt, classify_bot_photo_request
 
     meta = bm.get_bot(uid, bot_id)
-    name = meta.get("name") or bot_id
-    gender = meta.get("gender") or "female"
-    persona = (meta.get("system_prompt") or meta.get("style") or "").strip()
-    bits = [
-        text,
-        f"photorealistic photo of {name}",
-        f"{gender} appearance",
-    ]
-    if persona:
-        bits.append(persona[:500])
-    pmid = photo_model_id
-    if not pmid:
-        named = npm.find_by_name(uid, name)
-        if named:
-            pmid = named["id"]
-            if named.get("appearance"):
-                bits.append(str(named["appearance"])[:400])
-    payload = {"prompt": ". ".join(x for x in bits if x), "photo_model_id": pmid}
+    kind = classify_bot_photo_request(text, photo_model_id)
+    if kind == "named":
+        return {"prompt": text, "photo_model_id": photo_model_id, "self_photo": False}
+    if kind == "object":
+        return {"prompt": text, "photo_model_id": None, "self_photo": False}
+
+    prompt = build_self_photo_prompt(meta, text)
+    pmid = None
+    named = npm.find_by_name(uid, meta.get("name") or bot_id)
+    if named:
+        pmid = named["id"]
+        if named.get("appearance"):
+            prompt = prompt + ". " + str(named["appearance"])[:400]
+    payload = {
+        "prompt": prompt,
+        "photo_model_id": pmid,
+        "seed": meta.get("photo_seed"),
+        "self_photo": True,
+        "assign_avatar": not bm.has_avatar(uid, bot_id),
+    }
     try:
         av = bm.get_avatar(uid, bot_id)
         import base64
@@ -654,7 +658,16 @@ def _bot_photo_payload(uid: str, bot_id: str, text: str, photo_model_id: str | N
         raw = Path(av["path"]).read_bytes()
         payload["reference_b64"] = base64.b64encode(raw).decode()
     except Exception:
-        pass
+        ref_url = (meta.get("reference_image_url") or "").strip()
+        if ref_url:
+            try:
+                av = bm.get_avatar(uid, bot_id)
+                import base64
+                from pathlib import Path
+                raw = Path(av["path"]).read_bytes()
+                payload["reference_b64"] = base64.b64encode(raw).decode()
+            except Exception:
+                pass
     return payload
 
 
@@ -703,6 +716,11 @@ def assistant_endpoint(body: AssistIn, user: dict = Depends(current_user)):
             bm.get_bot(uid, body.bot_id)
         except KeyError:
             raise HTTPException(404, "бот не найден")
+        try:
+            import bots_manager as bm
+            bm.maybe_absorb_appearance(uid, body.bot_id, text)
+        except Exception as e:
+            print(f"[bot-appearance] {e}")
         if photo_ask:
             try:
                 payload = _bot_photo_payload(uid, body.bot_id, text, body.photo_model_id)

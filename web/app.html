@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>AYVIA AI</title>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="app.css?v=20261225-9">
-<link rel="stylesheet" href="mobile.css?v=20261225-9">
+<link rel="stylesheet" href="app.css?v=20261225-10">
+<link rel="stylesheet" href="mobile.css?v=20261225-10">
 </head>
 <body>
 <div id="authGate" class="overlay on" data-testid="auth-gate">
@@ -191,12 +191,22 @@
     <input id="botName" data-testid="bot-name" placeholder="имя бота">
     <textarea id="botPersona" data-testid="bot-persona" rows="3" placeholder="системный промпт / персона" style="margin-top:6px"></textarea>
     <input id="botStyle" data-testid="bot-style" placeholder="стиль" style="margin-top:6px">
+    <div class="gender-row" data-testid="bot-gender">
+      <span class="tiny">Пол</span>
+      <label><input type="radio" name="botGender" id="botGenderFemale" value="female" checked> Она</label>
+      <label><input type="radio" name="botGender" id="botGenderMale" value="male"> Он</label>
+    </div>
+    <textarea id="botAppearance" data-testid="bot-appearance" rows="3" placeholder="Внешность и фигура: лицо, волосы, фигура, стиль" style="margin-top:6px"></textarea>
+    <input id="botSeed" data-testid="bot-seed" placeholder="Seed (необязательно, создастся сам)" style="margin-top:6px">
     <div class="avatar-edit">
       <div class="bot-ava lg" id="botAvatarPreview" data-testid="bot-avatar-preview">Ф</div>
       <div class="avatar-edit-fields">
         <label class="tiny" for="botAvatarFile">Фото агента</label>
         <input id="botAvatarFile" data-testid="bot-avatar-file" type="file" accept="image/*">
         <button class="ghost" id="botAvatarClearBtn" data-testid="bot-avatar-clear" type="button">Удалить фото</button>
+        <button class="primary" id="botGenerateAvatarBtn" data-testid="bot-generate-avatar" type="button">Сгенерировать фото бота</button>
+        <label class="tiny check-row" id="botAutoAvatarWrap"><input type="checkbox" id="botAutoAvatar" data-testid="bot-auto-avatar" checked> Сразу сгенерировать фото и поставить на аватарку</label>
+        <div class="tiny" id="botAvatarStatus" data-testid="bot-avatar-status"></div>
       </div>
     </div>
     <div class="row">
@@ -223,7 +233,7 @@
 </div>
 
 <div class="toast" id="toast"></div>
-<script src="app.js?v=20261225-9"></script>
-<script src="agent_widget.js?v=20261225-9"></script>
+<script src="app.js?v=20261225-10"></script>
+<script src="agent_widget.js?v=20261225-10"></script>
 </body>
 </html>

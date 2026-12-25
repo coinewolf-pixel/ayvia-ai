@@ -27,6 +27,11 @@ CREATE TABLE IF NOT EXISTS bots (
   meta_json  TEXT NOT NULL,
   created_at REAL NOT NULL,
   updated_at REAL NOT NULL,
+  gender TEXT DEFAULT 'female',
+  appearance_prompt TEXT DEFAULT '',
+  photo_seed INTEGER,
+  reference_image_url TEXT DEFAULT '',
+  avatar_url TEXT DEFAULT '',
   PRIMARY KEY (account_id, bot_id)
 );
 
@@ -183,6 +188,79 @@ def _connect(path: Path) -> sqlite3.Connection:
     return conn
 
 
+def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
+    return {str(r[1]) for r in rows}
+
+
+def _migrate_bots_identity(conn: sqlite3.Connection) -> None:
+    """Добавить колонки внешности бота и заполнить их из meta_json без потери данных."""
+    import random
+
+    cols = _table_columns(conn, "bots")
+    wanted = {
+        "gender": "TEXT DEFAULT 'female'",
+        "appearance_prompt": "TEXT DEFAULT ''",
+        "photo_seed": "INTEGER",
+        "reference_image_url": "TEXT DEFAULT ''",
+        "avatar_url": "TEXT DEFAULT ''",
+    }
+    for name, decl in wanted.items():
+        if name not in cols:
+            conn.execute(f"ALTER TABLE bots ADD COLUMN {name} {decl}")
+    rows = conn.execute(
+        "SELECT account_id, bot_id, meta_json, gender, appearance_prompt, "
+        "photo_seed, reference_image_url, avatar_url FROM bots"
+    ).fetchall()
+    for row in rows:
+        meta = loads(row["meta_json"], {}) or {}
+        gender = (row["gender"] or meta.get("gender") or "female").strip() or "female"
+        appearance = row["appearance_prompt"]
+        if appearance is None or str(appearance).strip() == "":
+            appearance = str(meta.get("appearance_prompt") or "")
+        seed = row["photo_seed"] if row["photo_seed"] not in (None, 0, "") else meta.get("photo_seed")
+        try:
+            seed_i = int(seed) if seed not in (None, "", 0) else 0
+        except Exception:
+            seed_i = 0
+        if seed_i <= 0:
+            seed_i = random.randint(1, 2_147_483_646)
+        ref = (row["reference_image_url"] or meta.get("reference_image_url") or "").strip()
+        avatar = (row["avatar_url"] or meta.get("avatar_url") or "").strip()
+        conn.execute(
+            "UPDATE bots SET gender=?, appearance_prompt=?, photo_seed=?, "
+            "reference_image_url=?, avatar_url=? WHERE account_id=? AND bot_id=?",
+            (gender, appearance, seed_i, ref, avatar, row["account_id"], row["bot_id"]),
+        )
+        changed = False
+        if meta.get("gender") != gender:
+            meta["gender"] = gender
+            changed = True
+        if (meta.get("appearance_prompt") or "") != appearance:
+            meta["appearance_prompt"] = appearance
+            changed = True
+        if int(meta.get("photo_seed") or 0) != seed_i:
+            meta["photo_seed"] = seed_i
+            changed = True
+        if (meta.get("reference_image_url") or "") != ref:
+            meta["reference_image_url"] = ref
+            changed = True
+        if (meta.get("avatar_url") or "") != avatar:
+            meta["avatar_url"] = avatar
+            changed = True
+        if changed:
+            conn.execute(
+                "UPDATE bots SET meta_json=? WHERE account_id=? AND bot_id=?",
+                (dumps(meta), row["account_id"], row["bot_id"]),
+            )
+
+
+def _apply_schema(conn: sqlite3.Connection) -> None:
+    conn.executescript(_SCHEMA)
+    _migrate_bots_identity(conn)
+    conn.commit()
+
+
 def configure(path: str | Path | None = None) -> None:
     """Переоткрыть БД (тесты / смена пути)."""
     global _conn, _db_path
@@ -195,8 +273,7 @@ def configure(path: str | Path | None = None) -> None:
             _conn = None
         _db_path = Path(path) if path else db_path()
         _conn = _connect(_db_path)
-        _conn.executescript(_SCHEMA)
-        _conn.commit()
+        _apply_schema(_conn)
 
 
 def get_conn() -> sqlite3.Connection:
@@ -212,8 +289,7 @@ def get_conn() -> sqlite3.Connection:
 def init() -> None:
     conn = get_conn()
     with _lock:
-        conn.executescript(_SCHEMA)
-        conn.commit()
+        _apply_schema(conn)
 
 
 def execute(sql: str, params: tuple | list = ()) -> sqlite3.Cursor:

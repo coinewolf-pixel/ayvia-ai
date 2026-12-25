@@ -317,4 +317,4 @@ def test_ollama_repeat_penalty_and_frontend_recovery_hooks():
     assert "syncTaskBubbles" in js
     assert "data-task-id" in js
     assert 'JSON.stringify({ text: t, voice: currentVoice, bot_id: currentBotId })' in js
-    assert "app.js?v=20261225-9" in html
+    assert "app.js?v=20261225-10" in html

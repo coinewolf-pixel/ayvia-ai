@@ -38,4 +38,23 @@
     height: auto;
     border-radius: 12px;
   }
+  .avatar-edit {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .gender-row, .check-row {
+    gap: 10px;
+  }
+  .modal .gender-row input, .modal .check-row input {
+    width: 22px !important;
+    height: 22px !important;
+    min-height: 22px !important;
+  }
+  #botGenerateAvatarBtn, #botAvatarClearBtn {
+    width: 100%;
+  }
+  .toast {
+    bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+    z-index: 120;
+  }
 }

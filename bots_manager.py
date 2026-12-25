@@ -14,6 +14,14 @@ from pathlib import Path
 
 import chat_persist as cp
 import core_store as store
+from bot_identity import (
+    appearance_of,
+    extract_appearance_update,
+    gender_hint_from_text,
+    identity_public_fields,
+    normalize_gender,
+    pronouns_for,
+)
 
 _DIR = Path(__file__).resolve().parent
 _ROOT = _DIR / "data" / "bots"
@@ -50,6 +58,22 @@ def _hist_path(account_id: str, bot_id: str) -> Path:
     return _bot_dir(account_id, bot_id) / "history.jsonl"
 
 
+def _new_photo_seed(seed: int | None = None) -> int:
+    import random
+    if seed is not None:
+        try:
+            n = int(seed)
+            if n > 0:
+                return n
+        except Exception:
+            pass
+    return random.randint(1, 2_147_483_646)
+
+
+def avatar_url_for(account_id: str, bot_id: str) -> str:
+    return f"/bots/{account_id}/{bot_id}/avatar"
+
+
 def _default_meta(name: str) -> dict:
     return {
         "name": name,
@@ -57,11 +81,40 @@ def _default_meta(name: str) -> dict:
         "pronouns_ru": "она",
         "style": "умный, прямой, без морализаторства",
         "system_prompt": "",
+        "appearance_prompt": "",
+        "photo_seed": _new_photo_seed(),
+        "reference_image_url": "",
+        "avatar_url": "",
         "uncensored": True,
         "voice": "irina",
         "created_at": time.time(),
         "updated_at": time.time(),
     }
+
+
+def _identity_from_row(row: dict | None, meta: dict) -> dict:
+    meta = dict(meta or {})
+    if row:
+        if row.get("gender"):
+            meta["gender"] = row.get("gender")
+        if row.get("appearance_prompt") is not None and str(row.get("appearance_prompt") or "") != "":
+            meta["appearance_prompt"] = row.get("appearance_prompt") or ""
+        elif "appearance_prompt" not in meta:
+            meta["appearance_prompt"] = ""
+        if row.get("photo_seed") not in (None, "", 0):
+            meta["photo_seed"] = int(row["photo_seed"])
+        if row.get("reference_image_url"):
+            meta["reference_image_url"] = row.get("reference_image_url") or ""
+        if row.get("avatar_url"):
+            meta["avatar_url"] = row.get("avatar_url") or ""
+    meta["gender"] = normalize_gender(meta.get("gender"))
+    meta["pronouns_ru"] = pronouns_for(meta["gender"])
+    if not meta.get("photo_seed"):
+        meta["photo_seed"] = _new_photo_seed()
+    meta.setdefault("appearance_prompt", "")
+    meta.setdefault("reference_image_url", "")
+    meta.setdefault("avatar_url", "")
+    return meta
 
 
 def _migrate_files() -> None:
@@ -132,16 +185,32 @@ def _save_meta(account_id: str, bot_id: str, meta: dict) -> None:
     store.init()
     ts = time.time()
     meta["updated_at"] = ts
+    meta["gender"] = normalize_gender(meta.get("gender"))
+    meta["pronouns_ru"] = pronouns_for(meta["gender"])
+    meta["appearance_prompt"] = str(meta.get("appearance_prompt") or "")[:2000]
+    meta["photo_seed"] = _new_photo_seed(meta.get("photo_seed"))
+    meta["reference_image_url"] = str(meta.get("reference_image_url") or "")
+    meta["avatar_url"] = str(meta.get("avatar_url") or "")
     store.execute(
-        "INSERT INTO bots (account_id, bot_id, meta_json, created_at, updated_at) "
-        "VALUES (?,?,?,?,?) "
-        "ON CONFLICT(account_id, bot_id) DO UPDATE SET meta_json=excluded.meta_json, updated_at=excluded.updated_at",
+        "INSERT INTO bots (account_id, bot_id, meta_json, created_at, updated_at, "
+        "gender, appearance_prompt, photo_seed, reference_image_url, avatar_url) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?) "
+        "ON CONFLICT(account_id, bot_id) DO UPDATE SET "
+        "meta_json=excluded.meta_json, updated_at=excluded.updated_at, "
+        "gender=excluded.gender, appearance_prompt=excluded.appearance_prompt, "
+        "photo_seed=excluded.photo_seed, reference_image_url=excluded.reference_image_url, "
+        "avatar_url=excluded.avatar_url",
         (
             account_id,
             bot_id,
             store.dumps(meta),
             float(meta.get("created_at") or ts),
             ts,
+            meta["gender"],
+            meta["appearance_prompt"],
+            int(meta["photo_seed"]),
+            meta["reference_image_url"],
+            meta["avatar_url"],
         ),
     )
     # зеркало на диск — переживает ручной просмотр data/bots
@@ -157,23 +226,34 @@ def _save_meta(account_id: str, bot_id: str, meta: dict) -> None:
 def list_bots(account_id: str) -> list[dict]:
     _migrate_files()
     rows = store.query(
-        "SELECT bot_id, meta_json, updated_at FROM bots WHERE account_id=? ORDER BY updated_at DESC",
+        "SELECT bot_id, meta_json, updated_at, gender, appearance_prompt, photo_seed, "
+        "reference_image_url, avatar_url FROM bots WHERE account_id=? ORDER BY updated_at DESC",
         (account_id,),
     )
     out = []
     for r in rows:
-        meta = store.loads(r["meta_json"], {}) or {}
+        meta = _identity_from_row(r, store.loads(r["meta_json"], {}) or {})
+        has_av = has_avatar(account_id, r["bot_id"])
+        if has_av and not meta.get("avatar_url"):
+            meta["avatar_url"] = avatar_url_for(account_id, r["bot_id"])
+            meta["reference_image_url"] = meta.get("reference_image_url") or meta["avatar_url"]
+            _save_meta(account_id, r["bot_id"], meta)
+        ident = identity_public_fields(meta)
         out.append({
             "bot_id": r["bot_id"],
             "name": meta.get("name") or r["bot_id"],
-            "gender": meta.get("gender"),
-            "pronouns_ru": meta.get("pronouns_ru"),
+            "gender": ident["gender"],
+            "pronouns_ru": ident["pronouns_ru"],
             "voice": meta.get("voice"),
             "style": meta.get("style"),
             "system_prompt": meta.get("system_prompt") or "",
+            "appearance_prompt": ident["appearance_prompt"],
+            "photo_seed": ident["photo_seed"],
+            "reference_image_url": ident["reference_image_url"],
+            "avatar_url": ident["avatar_url"] if has_av else "",
             "uncensored": meta.get("uncensored", True),
             "updated_at": meta.get("updated_at") or r.get("updated_at"),
-            "has_avatar": has_avatar(account_id, r["bot_id"]),
+            "has_avatar": has_av,
         })
     return out
 
@@ -187,6 +267,8 @@ def create_bot(
     bot_id: str | None = None,
     uncensored: bool = True,
     system_prompt: str | None = None,
+    appearance_prompt: str | None = None,
+    photo_seed: int | None = None,
 ) -> dict:
     _migrate_files()
     name = (name or "Бот").strip()[:80]
@@ -201,14 +283,17 @@ def create_bot(
             bid = f"{base}-{n}"
             n += 1
         meta = _default_meta(name)
-        meta["gender"] = gender if gender in ("female", "male", "neutral") else "female"
-        meta["pronouns_ru"] = {"female": "она", "male": "он", "neutral": "они"}[meta["gender"]]
+        meta["gender"] = normalize_gender(gender)
+        meta["pronouns_ru"] = pronouns_for(meta["gender"])
         if style:
             meta["style"] = style[:300]
         if voice:
             meta["voice"] = voice
         if system_prompt:
             meta["system_prompt"] = system_prompt[:4000]
+        if appearance_prompt:
+            meta["appearance_prompt"] = str(appearance_prompt)[:2000]
+        meta["photo_seed"] = _new_photo_seed(photo_seed)
         meta["uncensored"] = bool(uncensored)
         meta["bot_id"] = bid
         meta["account_id"] = account_id
@@ -220,7 +305,8 @@ def create_bot(
 def get_bot(account_id: str, bot_id: str) -> dict:
     _migrate_files()
     row = store.query_one(
-        "SELECT meta_json FROM bots WHERE account_id=? AND bot_id=?",
+        "SELECT meta_json, gender, appearance_prompt, photo_seed, reference_image_url, avatar_url "
+        "FROM bots WHERE account_id=? AND bot_id=?",
         (account_id, bot_id),
     )
     if not row:
@@ -229,28 +315,40 @@ def get_bot(account_id: str, bot_id: str) -> dict:
         if p.exists():
             _migrate_files()
             row = store.query_one(
-                "SELECT meta_json FROM bots WHERE account_id=? AND bot_id=?",
+                "SELECT meta_json, gender, appearance_prompt, photo_seed, reference_image_url, avatar_url "
+                "FROM bots WHERE account_id=? AND bot_id=?",
                 (account_id, bot_id),
             )
         if not row:
             raise KeyError("bot not found")
-    meta = store.loads(row["meta_json"], {}) or {}
-    meta["has_avatar"] = has_avatar(account_id, bot_id)
+    meta = _identity_from_row(row, store.loads(row["meta_json"], {}) or {})
+    has_av = has_avatar(account_id, bot_id)
+    meta["has_avatar"] = has_av
+    if has_av:
+        url = avatar_url_for(account_id, bot_id)
+        if meta.get("avatar_url") != url or not meta.get("reference_image_url"):
+            meta["avatar_url"] = url
+            meta["reference_image_url"] = meta.get("reference_image_url") or url
+            _save_meta(account_id, bot_id, meta)
+    elif meta.get("avatar_url"):
+        meta["avatar_url"] = ""
+    if not row.get("photo_seed"):
+        _save_meta(account_id, bot_id, meta)
     return meta
 
 
 def update_bot(account_id: str, bot_id: str, **kwargs) -> dict:
     with _lock:
         meta = get_bot(account_id, bot_id)
-        for k in ("name", "gender", "style", "voice", "uncensored", "system_prompt"):
+        for k in ("name", "gender", "style", "voice", "uncensored", "system_prompt", "appearance_prompt"):
             if k in kwargs and kwargs[k] is not None:
                 meta[k] = kwargs[k]
-        if meta.get("gender") == "female":
-            meta["pronouns_ru"] = "она"
-        elif meta.get("gender") == "male":
-            meta["pronouns_ru"] = "он"
-        else:
-            meta["pronouns_ru"] = "они"
+        if kwargs.get("photo_seed") is not None:
+            meta["photo_seed"] = _new_photo_seed(kwargs.get("photo_seed"))
+        meta["gender"] = normalize_gender(meta.get("gender"))
+        meta["pronouns_ru"] = pronouns_for(meta["gender"])
+        if meta.get("appearance_prompt") is not None:
+            meta["appearance_prompt"] = str(meta.get("appearance_prompt") or "")[:2000]
         _save_meta(account_id, bot_id, meta)
         return meta
 
@@ -327,14 +425,26 @@ def system_for_bot(account_id: str, bot_id: str) -> str:
     uncen = meta.get("uncensored", True)
     mem = recall(account_id, bot_id, limit=40)
     mem_txt = "\n".join(f"- {m.get('key')}: {m.get('value')}" for m in mem) or "(пусто)"
+    appearance = appearance_of(meta)
+    if gender == "male":
+        voice_hint = "Говори от первого лица в мужском роде: я сделал, я готов, я сам."
+    elif gender == "female":
+        voice_hint = "Говори от первого лица в женском роде: я сделала, я готова, я сама."
+    else:
+        voice_hint = "Говори от первого лица, нейтрально и последовательно."
     block = (
         f"Ты — бот «{name}» (id={bot_id}). О тебе говорят «{pron}», роль/пол: {gender}. "
         f"Стиль: {style}. Всегда отвечай от лица этого бота, не путай с другими.\n"
+        f"{voice_hint}\n"
         "Отвечай на языке пользователя, включая русский транслит. "
         "Умеешь: чат, задачи, память, подсказки по коду/фото/поиску.\n"
         "Если разговор уже идёт, НЕ представляйся снова и не повторяй интро, приветствие "
         "или уже сказанные ответы. Помни все предыдущие реплики этого чата и отвечай сразу по делу.\n"
     )
+    if appearance:
+        block += f"Твоя внешность и фигура (помни это и описывай себя так же): {appearance}\n"
+    else:
+        block += "Внешность ещё не задана. Если пользователь опишет, как ты выглядишь, запомни это.\n"
     if persona:
         block += f"Персона и инструкции этого бота:\n{persona}\n"
     if uncen:
@@ -365,6 +475,11 @@ def chat_as_bot(
             incoming_users.append(m["content"])
     if incoming_users:
         user_text = incoming_users[-1]
+        if user_text:
+            try:
+                maybe_absorb_appearance(account_id, bot_id, user_text)
+            except Exception:
+                pass
 
     sid = (session_id or "").strip() or None
     if not sid:
@@ -459,11 +574,21 @@ def set_avatar(account_id: str, bot_id: str, image_b64: str) -> dict:
     path = _avatar_dir(account_id) / f"{_safe_id(bot_id)}{ext}"
     path.write_bytes(data)
     meta = get_bot(account_id, bot_id)
+    url = avatar_url_for(account_id, bot_id)
     meta["has_avatar"] = True
     meta["avatar_mime"] = mime
+    meta["avatar_url"] = url
+    meta["reference_image_url"] = url
     meta["updated_at"] = time.time()
     _save_meta(account_id, bot_id, meta)
-    return {"ok": True, "bot_id": bot_id, "mime": mime, "has_avatar": True}
+    return {
+        "ok": True,
+        "bot_id": bot_id,
+        "mime": mime,
+        "has_avatar": True,
+        "avatar_url": url,
+        "reference_image_url": url,
+    }
 
 
 def delete_avatar(account_id: str, bot_id: str, missing_ok: bool = False) -> bool:
@@ -479,6 +604,8 @@ def delete_avatar(account_id: str, bot_id: str, missing_ok: bool = False) -> boo
             meta = get_bot(account_id, bot_id)
             meta["has_avatar"] = False
             meta.pop("avatar_mime", None)
+            meta["avatar_url"] = ""
+            meta["reference_image_url"] = ""
             meta["updated_at"] = time.time()
             _save_meta(account_id, bot_id, meta)
         except KeyError:
@@ -487,3 +614,45 @@ def delete_avatar(account_id: str, bot_id: str, missing_ok: bool = False) -> boo
     if not removed and not missing_ok:
         raise KeyError("avatar not found")
     return removed
+
+
+def maybe_absorb_appearance(account_id: str, bot_id: str, text: str) -> dict | None:
+    """Если пользователь описал внешность бота — сохранить appearance_prompt навсегда."""
+    desc = extract_appearance_update(text)
+    if not desc:
+        return None
+    meta = get_bot(account_id, bot_id)
+    hint = gender_hint_from_text(desc) or gender_hint_from_text(text)
+    kwargs = {"appearance_prompt": desc[:2000]}
+    if hint:
+        kwargs["gender"] = hint
+    updated = update_bot(account_id, bot_id, **kwargs)
+    remember(account_id, bot_id, "appearance", desc[:400])
+    return updated
+
+
+def enqueue_avatar_generation(
+    account_id: str,
+    bot_id: str,
+    session_id: str | None = None,
+) -> dict:
+    from bot_identity import build_avatar_prompt
+    import task_runner as tr
+
+    meta = get_bot(account_id, bot_id)
+    prompt = build_avatar_prompt(meta)
+    payload = {
+        "prompt": prompt,
+        "seed": int(meta.get("photo_seed") or _new_photo_seed()),
+        "enhance": True,
+        "assign_avatar": True,
+        "self_photo": True,
+        "skip_chat": True,
+        "purpose": "avatar",
+    }
+    return tr.enqueue(account_id, "image", payload, bot_id=bot_id, session_id=session_id)
+
+
+def assign_generated_avatar(account_id: str, bot_id: str, image_b64: str) -> dict:
+    get_bot(account_id, bot_id)
+    return set_avatar(account_id, bot_id, image_b64)
