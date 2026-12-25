@@ -10,6 +10,12 @@ data/voices/
 *.log
 data/*.jsonl
 data/training_dataset.jsonl
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/bots/
+data/photo_models/
+data/media/
 ComfyUI/
 models/
 *.safetensors

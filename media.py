@@ -6,9 +6,7 @@ from __future__ import annotations
 import base64
 import html
 import os
-import random
 import re
-import urllib.parse
 
 import httpx
 from ai_backend import chat
@@ -80,168 +78,162 @@ def _enhance_edit_prompt(instruction: str) -> str:
     return base[:500]
 
 
-def _try_sd_node_edit(b64: str, eng: str, denoise: float = 0.45) -> dict | None:
-    url = (os.getenv("SD_NODE_URL") or "http://127.0.0.1:7860").rstrip("/")
+_HTTP: httpx.Client | None = None
+_HTTP_LOCK = __import__("threading").Lock()
+
+
+def _sd_timeout() -> float:
     try:
-        r = httpx.post(
-            f"{url}/edit",
-            json={"image_b64": b64, "prompt": eng, "denoise": denoise},
-            timeout=300,
-        )
+        return float(os.getenv("SD_NODE_TIMEOUT", "600"))
+    except Exception:
+        return 600.0
+
+
+def _sd_url() -> str:
+    return (os.getenv("SD_NODE_URL") or "http://127.0.0.1:7860").rstrip("/")
+
+
+def _http() -> httpx.Client:
+    global _HTTP
+    with _HTTP_LOCK:
+        if _HTTP is None:
+            _HTTP = httpx.Client(timeout=_sd_timeout())
+        return _HTTP
+
+
+def _resolve_named(
+    prompt: str,
+    account_id: str | None,
+    photo_model_id: str | None,
+) -> dict | None:
+    try:
+        from named_photo_models import resolve_for_prompt
+        return resolve_for_prompt(account_id or "default", prompt, photo_model_id)
+    except Exception:
+        return None
+
+
+def _try_sd_node_edit(
+    b64: str,
+    eng: str,
+    denoise: float = 0.45,
+    seed: int | None = None,
+) -> dict | None:
+    payload: dict = {"image_b64": b64, "prompt": eng, "denoise": denoise}
+    if seed is not None:
+        payload["seed"] = int(seed)
+    try:
+        r = _http().post(f"{_sd_url()}/edit", json=payload, timeout=_sd_timeout())
         r.raise_for_status()
-        if r.headers.get("content-type", "").startswith("image/"):
+        ctype = r.headers.get("content-type", "")
+        if ctype.startswith("image/"):
             return {
                 "image_b64": base64.b64encode(r.content).decode(),
                 "mime": "image/png",
                 "engine": "sd-node-7860-edit",
             }
-    except Exception:
-        pass
-    return None
+        # некоторые сборки ноды отвечают JSON
+        if "json" in ctype:
+            data = r.json()
+            img = data.get("image_b64") or data.get("image")
+            if img:
+                if isinstance(img, str) and "," in img:
+                    img = img.split(",", 1)[1]
+                return {
+                    "image_b64": img,
+                    "mime": data.get("mime") or "image/png",
+                    "engine": "sd-node-7860-edit",
+                }
+    except Exception as e:
+        raise RuntimeError(f"sd-node /edit: {type(e).__name__}: {e}") from e
+    raise RuntimeError("sd-node /edit вернул ответ без изображения")
 
 
-def edit_image(image_url: str, instruction: str) -> dict:
-    """Редактирование: ComfyUI img2img, низкий denoise, сохранение лица."""
+def edit_image(
+    image_url: str,
+    instruction: str,
+    seed: int | None = None,
+    account_id: str | None = None,
+    photo_model_id: str | None = None,
+) -> dict:
+    """Редактирование только через локальный sd-node /edit (identity lock)."""
     _guard(instruction)
-    eng = _enhance_edit_prompt(instruction)
+    named = _resolve_named(instruction, account_id, photo_model_id)
+    work = named["prompt"] if named else instruction
+    if named and named.get("seed") is not None and seed is None:
+        seed = int(named["seed"])
+    eng = _enhance_edit_prompt(work)
     b64 = image_url.split(",")[-1] if "," in image_url else image_url
-    denoise = float(os.getenv("SD_EDIT_DENOISE", "0.45"))
-    sd_res = _try_sd_node_edit(b64, eng, denoise=denoise)
-    if sd_res:
-        return {"prompt": instruction, "enhanced": eng, **sd_res, "type": "image"}
-    try:
-        import comfy
-        if comfy.available():
-            b64 = image_url.split(",")[-1] if "," in image_url else image_url
-            # denoise 0.45–0.55 — меньше «мутации» лица
-            denoise = float(os.getenv("COMFY_EDIT_DENOISE", "0.48"))
-            result = comfy.edit(b64, eng, denoise=denoise)
-            if result and result.get("image_b64"):
-                return {"prompt": instruction, "enhanced": eng, **result, "type": "image"}
-    except Exception:
-        pass
-    try:
-        prompt = chat([{"role": "user", "content": [
-            {"type": "text", "text": (
-                "English edit prompt only. Keep SAME face and person. Change: " + instruction
-            )},
-            {"type": "image_url", "image_url": {"url": image_url}}]}],
-            vision=True, max_tokens=200).strip()
-        if prompt:
-            eng = prompt
-    except Exception:
-        pass
-    out = generate_image(eng, enhance=False)
-    out["instruction"] = instruction
-    out["enhanced"] = eng
+    if named and named.get("reference_b64") and not b64:
+        b64 = named["reference_b64"]
+    denoise = float(os.getenv("SD_EDIT_DENOISE", "0.42" if named else "0.45"))
+    sd_res = _try_sd_node_edit(b64, eng, denoise=denoise, seed=seed)
+    out = {"prompt": instruction, "enhanced": eng, **sd_res, "type": "image"}
+    if named:
+        out["photo_model"] = named.get("name")
+        out["seed"] = seed
     return out
 
 
-def _try_comfy(eng: str) -> dict | None:
+def _try_sd_node(eng: str, seed: int | None = None) -> dict | None:
+    payload: dict = {"prompt": eng}
+    if seed is not None:
+        payload["seed"] = int(seed)
     try:
-        import comfy
-        if comfy.available():
-            result = comfy.generate(eng)
-            if result and result.get("image_b64"):
-                return result
-    except Exception:
-        pass
-    return None
-
-
-def _try_sd_node(eng: str) -> dict | None:
-    url = (os.getenv("SD_NODE_URL") or "http://127.0.0.1:7860").rstrip("/")
-    try:
-        r = httpx.post(f"{url}/generate", json={"prompt": eng}, timeout=300)
+        r = _http().post(f"{_sd_url()}/generate", json=payload, timeout=_sd_timeout())
         r.raise_for_status()
-        if r.headers.get("content-type", "").startswith("image/"):
+        ctype = r.headers.get("content-type", "")
+        if ctype.startswith("image/"):
             return {
                 "image_b64": base64.b64encode(r.content).decode(),
                 "mime": "image/png",
                 "engine": "sd-node-7860",
             }
-    except Exception:
-        pass
-    return None
+        if "json" in ctype:
+            data = r.json()
+            img = data.get("image_b64") or data.get("image")
+            if img:
+                if isinstance(img, str) and "," in img:
+                    img = img.split(",", 1)[1]
+                return {
+                    "image_b64": img,
+                    "mime": data.get("mime") or "image/png",
+                    "engine": "sd-node-7860",
+                }
+    except Exception as e:
+        raise RuntimeError(f"sd-node /generate: {type(e).__name__}: {e}") from e
+    raise RuntimeError("sd-node /generate вернул ответ без изображения")
 
 
-def generate_image(prompt: str, enhance: bool = True) -> dict:
+def generate_image(
+    prompt: str,
+    enhance: bool = True,
+    seed: int | None = None,
+    account_id: str | None = None,
+    photo_model_id: str | None = None,
+) -> dict:
     _guard(prompt)
-    clean_p = _clean_prompt_flags(prompt)
+    named = _resolve_named(prompt, account_id, photo_model_id)
+    work = named["prompt"] if named else prompt
+    if named and named.get("seed") is not None and seed is None:
+        seed = int(named["seed"])
+    clean_p = _clean_prompt_flags(work)
     eng = _clean_prompt_flags(_enhance_prompt(clean_p)) if enhance else clean_p
 
-    engine = "pollinations"
-    try:
-        from ai_backend import get_image_engine
-        engine = "sd-node"
-    except Exception:
-        engine = (os.getenv("IMAGE_ENGINE") or "comfyui").strip().lower()
+    # Именованная модель с референсом → img2img /edit, иначе txt2img с фикс. seed
+    if named and named.get("use_edit") and named.get("reference_b64"):
+        denoise = float(os.getenv("SD_IDENTITY_DENOISE", "0.38"))
+        sd_res = _try_sd_node_edit(named["reference_b64"], eng, denoise=denoise, seed=seed)
+        return {
+            "prompt": prompt, "enhanced": eng, **sd_res,
+            "photo_model": named.get("name"), "seed": seed, "type": "image",
+        }
 
-    if engine in ("sdwebui", "sd-node", "sdnode"):
-        c = _try_sd_node(eng)
-        if c:
-            return {"prompt": prompt, "enhanced": eng, **c}
-
-    if engine == "comfyui":
-        c = _try_comfy(eng)
-        if c:
-            return {"prompt": prompt, "enhanced": eng, **c}
-
-    c = _try_sd_node(eng)
-    if c:
-        return {"prompt": prompt, "enhanced": eng, **c}
-
-    fal_key = os.getenv("FAL_KEY", "").strip()
-    if fal_key:
-        try:
-            fal_gen_url = "https://fal" + ".run/fal-ai/flux-pro/v1.1"
-            r = httpx.post(
-                fal_gen_url,
-                headers={"Authorization": f"Key {fal_key}", "Content-Type": "application/json"},
-                json={"prompt": eng, "image_size": "portrait_4_3",
-                      "safety_tolerance": "6" if _allow_nsfw() else "2",
-                      "output_format": "jpeg"},
-                timeout=90,
-            )
-            r.raise_for_status()
-            out_url = r.json()["images"][0]["url"]
-            img_resp = httpx.get(out_url, timeout=60)
-            img_resp.raise_for_status()
-            return {
-                "prompt": prompt, "enhanced": eng, "url": out_url,
-                "image_b64": base64.b64encode(img_resp.content).decode(),
-                "mime": "image/jpeg", "engine": "flux-pro-1.1",
-            }
-        except Exception:
-            pass
-
-    seed = random.randint(1, 1_000_000)
-    q = urllib.parse.quote(eng)
-    url = (f"https://image.pollinations.ai/prompt/{q}"
-           f"?width=1024&height=1120&nologo=true&nofeed=true&enhance=true&seed={seed}&model=flux")
-    out = {"prompt": prompt, "enhanced": eng, "url": url}
-    try:
-        import io as _io
-        from PIL import Image
-        r = httpx.get(url, timeout=120, follow_redirects=True)
-        r.raise_for_status()
-        content = r.content
-        if len(content) > 50_000 and b"Free limit" not in content:
-            im = Image.open(_io.BytesIO(content)).convert("RGB")
-            w, h = im.size
-            im = im.crop((0, 0, w, min(w, h)))
-            b = _io.BytesIO()
-            im.save(b, "JPEG", quality=92)
-            out["image_b64"] = base64.b64encode(b.getvalue()).decode()
-            out["mime"] = "image/jpeg"
-            out["engine"] = "pollinations"
-            return out
-    except Exception:
-        pass
-
-    c = _try_comfy(eng)
-    if c:
-        return {"prompt": prompt, "enhanced": eng, **c, "engine": "comfyui-fallback"}
+    c = _try_sd_node(eng, seed=seed)
+    out = {"prompt": prompt, "enhanced": eng, **c}
+    if named:
+        out["photo_model"] = named.get("name")
+        out["seed"] = seed
     return out
 
 

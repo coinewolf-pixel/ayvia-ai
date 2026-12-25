@@ -4,8 +4,20 @@ code, image, search, slides, browse, github, chat.
 """
 from __future__ import annotations
 import re
+import time
 from openai import OpenAI
 from ai_backend import CONFIG
+
+_classify_cache: dict[str, tuple[float, str]] = {}
+_CLASSIFY_TTL = 45.0
+_client: OpenAI | None = None
+
+
+def _oa() -> OpenAI:
+    global _client
+    if _client is None:
+        _client = OpenAI(base_url=CONFIG["base_url"], api_key=CONFIG["api_key"])
+    return _client
 
 INSTR = (
     "Ты классификатор запросов к ИИ-ассистенту. Верни РОВНО ОДНО слово из списка: "
@@ -73,17 +85,25 @@ def classify(text: str) -> str:
         return "search"
     if _RE_CODE.search(low) or is_build_cmd(low) or is_big_project(low):
         return "code"
+    now = time.time()
+    hit = _classify_cache.get(low)
+    if hit and now - hit[0] < _CLASSIFY_TTL:
+        return hit[1]
     try:
-        client = OpenAI(base_url=CONFIG["base_url"], api_key=CONFIG["api_key"])
+        client = _oa()
         r = client.chat.completions.create(
             model=CONFIG["model"],
             messages=[{"role": "system", "content": INSTR}, {"role": "user", "content": t}],
             temperature=0,
             max_tokens=6,
+            timeout=20,
         )
         out = (r.choices[0].message.content or "").strip().lower()
         for k in ("browse", "github", "slides", "image", "search", "code", "chat"):
             if k in out:
+                _classify_cache[low] = (now, k)
+                if len(_classify_cache) > 256:
+                    _classify_cache.clear()
                 return k
     except Exception:
         pass

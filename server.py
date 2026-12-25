@@ -5,7 +5,7 @@ from __future__ import annotations
 import _env  # noqa: загружает .env
 import os
 import httpx
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse, FileResponse
 from pathlib import Path as _Path
@@ -53,6 +53,9 @@ from server_train_hooks import router as vision_router  # noqa: E402
 app.include_router(vision_router)
 from bots_api import router as bots_router  # noqa: E402
 app.include_router(bots_router)
+from core_api import mount_core  # noqa: E402
+mount_core(app)
+from auth_api import current_user, scoped_user_id  # noqa: E402
 
 def _admin(key: str):
     if not ADMIN_KEY or key != ADMIN_KEY:
@@ -69,6 +72,7 @@ def root():
             "/chat", "/assistant", "/code_task", "/image", "/search",
             "/slides", "/tts", "/ask_law", "/read", "/browse",
             "/bots", "/bots/{account}/{id}/chat",
+            "/chats", "/tasks", "/photo-models", "/health",
             "/github/repos", "/github/file", "/github/publish",
             "/auth/google/login", "/auth/google/callback", "/google/status", "/google/drive",
             "/balance/{id}", "/ledger", "/stats", "/admin/providers", "/docs",
@@ -81,6 +85,10 @@ def root():
 class ChatIn(BaseModel):
     messages: list[dict]
     served_by: str | None = None
+    account_id: str | None = None
+    user_id: str | None = None
+    session_id: str | None = None
+    bot_id: str | None = None
 
 class CodeIn(BaseModel):
     task: str
@@ -89,6 +97,12 @@ class CodeIn(BaseModel):
 class AssistIn(BaseModel):
     messages: list[dict]
     served_by: str | None = None
+    account_id: str | None = None
+    user_id: str | None = None
+    session_id: str | None = None
+    bot_id: str | None = None
+    background: bool = False
+    photo_model_id: str | None = None
 
 class TtsIn(BaseModel):
     text: str
@@ -98,11 +112,22 @@ class TtsIn(BaseModel):
 class ImageIn(BaseModel):
     prompt: str
     served_by: str | None = None
+    account_id: str | None = None
+    user_id: str | None = None
+    photo_model_id: str | None = None
+    seed: int | None = None
+    background: bool = False
+    session_id: str | None = None
+    bot_id: str | None = None
 
 class EditIn(BaseModel):
     image: str
     instruction: str
     served_by: str | None = None
+    account_id: str | None = None
+    user_id: str | None = None
+    photo_model_id: str | None = None
+    seed: int | None = None
 
 class SearchIn(BaseModel):
     query: str
@@ -162,18 +187,86 @@ def _strip_images(messages: list[dict]) -> list[dict]:
 def _credit(worker: str | None, wtype: str, units: float, detail: str):
     if not worker:
         return
+
+    def _send():
+        try:
+            httpx.post(f"{CHAIN_URL}/work", timeout=10, json={
+                "worker_id": worker, "work_type": wtype, "units": units, "detail": detail
+            })
+        except Exception:
+            pass
+
     try:
-        httpx.post(f"{CHAIN_URL}/work", timeout=10, json={
-            "worker_id": worker, "work_type": wtype, "units": units, "detail": detail
-        })
+        import threading
+        threading.Thread(target=_send, daemon=True).start()
     except Exception:
-        pass
+        _send()
+
+
+def _account(body, user: dict) -> str:
+    scoped_user_id(user, getattr(body, "account_id", None))
+    scoped_user_id(user, getattr(body, "user_id", None))
+    return user["id"]
+
+
+def _persist_assistant(uid: str, body, user_text: str, answer_obj) -> str | None:
+    try:
+        import chat_persist as cp
+        extra = None
+        if isinstance(answer_obj, dict):
+            text = answer_obj.get("answer") or answer_obj.get("note") or answer_obj.get("title") or ""
+            if answer_obj.get("image_b64"):
+                extra = {
+                    "image": True,
+                    "mime": answer_obj.get("mime"),
+                    "image_b64": answer_obj.get("image_b64"),
+                    "engine": answer_obj.get("engine"),
+                }
+                try:
+                    import media_store
+                    saved = media_store.save_b64(
+                        uid,
+                        answer_obj.get("image_b64"),
+                        mime=answer_obj.get("mime") or "image/png",
+                        session_id=getattr(body, "session_id", None),
+                        bot_id=getattr(body, "bot_id", None),
+                        kind="image",
+                    )
+                    extra["media_id"] = saved["id"]
+                    answer_obj["media_id"] = saved["id"]
+                except Exception as me:
+                    print(f"[media] {me}")
+                text = text or "[изображение]"
+            assistant_content = text or str(answer_obj.get("type") or "готово")
+        else:
+            assistant_content = str(answer_obj)
+        sid = cp.record_turn(
+            uid,
+            getattr(body, "session_id", None),
+            user_text,
+            assistant_content,
+            bot_id=getattr(body, "bot_id", None),
+            extra=extra,
+        )
+        return sid
+    except PermissionError:
+        raise HTTPException(404, "чат не найден")
+    except Exception as e:
+        print(f"[persist] {e}")
+        return getattr(body, "session_id", None)
 
 @app.post("/chat")
-def chat_endpoint(body: ChatIn):
+def chat_endpoint(body: ChatIn, user: dict = Depends(current_user)):
+    uid = _account(body, user)
     try:
         has_img = _has_image(body.messages)
-        answer = chat(body.messages, vision=has_img)
+        msgs = body.messages
+        try:
+            import chat_persist as cp
+            msgs = cp.packed_for_llm(body.messages, uid, bot_id=body.bot_id)
+        except Exception:
+            msgs = body.messages
+        answer = chat(msgs, vision=has_img)
         if not answer or not str(answer).strip():
             answer = "(модель вернула пустой ответ)"
     except VisionUnavailable as e:
@@ -182,7 +275,8 @@ def chat_endpoint(body: ChatIn):
         print(f"[/chat] ERROR: {type(e).__name__}: {e}")
         raise HTTPException(502, f"ошибка модели: {type(e).__name__}: {e}")
     _credit(body.served_by, "inference", 1.0, "обслужил /chat")
-    return {"answer": answer, "ok": True}
+    sid = _persist_assistant(uid, body, _last_user_text(body.messages), answer)
+    return {"answer": answer, "ok": True, "session_id": sid, "user_id": uid}
 
 @app.post("/code_task")
 def code_task_endpoint(body: CodeIn):
@@ -227,21 +321,43 @@ def tts_endpoint(body: TtsIn):
         raise HTTPException(502, f"озвучка недоступна: {e}")
 
 @app.post("/image")
-def image_endpoint(body: ImageIn):
+def image_endpoint(body: ImageIn, user: dict = Depends(current_user)):
+    uid = _account(body, user)
+    if body.background:
+        try:
+            from task_runner import enqueue
+            task = enqueue(
+                uid, "image",
+                {"prompt": body.prompt, "photo_model_id": body.photo_model_id, "seed": body.seed},
+                bot_id=body.bot_id, session_id=body.session_id,
+            )
+            return {"ok": True, "type": "task", "task": task, "user_id": uid}
+        except Exception as e:
+            raise HTTPException(502, f"не удалось поставить задачу: {e}")
     try:
-        out = generate_image(body.prompt)
+        out = generate_image(
+            body.prompt,
+            seed=body.seed,
+            account_id=uid,
+            photo_model_id=body.photo_model_id,
+        )
     except DisallowedContent as e:
         raise HTTPException(400, str(e))
     except Exception as e:
         raise HTTPException(502, f"не удалось сгенерировать картинку: {e}")
     _credit(body.served_by, "image", 1.0, "нарисовал картинку")
+    _persist_assistant(uid, body, body.prompt, out)
     return out
 
 @app.post("/edit")
-def edit_endpoint(body: EditIn):
+def edit_endpoint(body: EditIn, user: dict = Depends(current_user)):
+    uid = _account(body, user)
     try:
         from media import edit_image
-        out = edit_image(body.image, body.instruction)
+        out = edit_image(
+            body.image, body.instruction,
+            seed=body.seed, account_id=uid, photo_model_id=body.photo_model_id,
+        )
     except DisallowedContent as e:
         raise HTTPException(400, str(e))
     except VisionUnavailable:
@@ -250,6 +366,7 @@ def edit_endpoint(body: EditIn):
         raise HTTPException(502, f"не удалось изменить картинку: {e}")
     out["type"] = "image"
     _credit(body.served_by, "edit", 2.0, "изменил картинку")
+    _persist_assistant(uid, body, body.instruction, out)
     return out
 
 @app.post("/search")
@@ -355,77 +472,137 @@ def _last_user_text(messages: list[dict]) -> str:
                         return p.get("text", "")
     return ""
 
+def _enqueue_bg(uid: str, body: AssistIn, kind: str, payload: dict) -> dict:
+    from task_runner import enqueue
+    task = enqueue(
+        uid, kind, payload,
+        bot_id=body.bot_id, session_id=body.session_id,
+    )
+    return {"type": "task", "task": task, "task_id": task.get("id"), "session_id": body.session_id, "user_id": uid}
+
+
 @app.post("/assistant")
-def assistant_endpoint(body: AssistIn):
+def assistant_endpoint(body: AssistIn, user: dict = Depends(current_user)):
+    uid = _account(body, user)
     text = _last_user_text(body.messages)
+    if body.bot_id:
+        try:
+            import bots_manager as bm
+            answer = bm.chat_as_bot(uid, body.bot_id, body.messages)
+            sid = _persist_assistant(uid, body, text, answer)
+            return {"type": "chat", "answer": answer, "bot_id": body.bot_id, "session_id": sid, "user_id": uid}
+        except KeyError:
+            raise HTTPException(404, "бот не найден")
+        except Exception as e:
+            raise HTTPException(502, f"ошибка модели: {e}")
+
     if _has_image(body.messages):
         try:
-            return {"type": "chat", "answer": chat(body.messages, vision=True)}
+            ans = chat(body.messages, vision=True)
+            sid = _persist_assistant(uid, body, text, ans)
+            return {"type": "chat", "answer": ans, "session_id": sid, "user_id": uid}
         except VisionUnavailable:
-            return {"type": "chat", "answer": chat(_strip_images(body.messages))}
+            ans = chat(_strip_images(body.messages))
+            sid = _persist_assistant(uid, body, text, ans)
+            return {"type": "chat", "answer": ans, "session_id": sid, "user_id": uid}
         except Exception as e:
             raise HTTPException(502, f"ошибка модели: {e}")
 
     if is_learn(text):
+        if body.background:
+            return _enqueue_bg(uid, body, "learn", {"topic": text, "prompt": text})
         try:
             rep = learn_topic(text)
         except Exception as e:
             raise HTTPException(502, f"не удалось изучить тему: {e}")
         _credit(body.served_by, "learn", 2.0, "самообучение из интернета")
-        return {"type": "chat", "answer": rep.get("report") or "Готово."}
+        ans = rep.get("report") or "Готово."
+        sid = _persist_assistant(uid, body, text, ans)
+        return {"type": "chat", "answer": ans, "session_id": sid, "user_id": uid}
     if is_mobile(text):
         try:
             out = build_mobile_zip(text, context=body.messages[:-1])
         except Exception as e:
             raise HTTPException(502, f"не удалось собрать приложение: {e}")
         if out.get("fallback"):
-            return {"type": "chat", "answer": out.get("text") or "Готово."}
+            ans = out.get("text") or "Готово."
+            sid = _persist_assistant(uid, body, text, ans)
+            return {"type": "chat", "answer": ans, "session_id": sid, "user_id": uid}
         out["type"] = "code"
         _credit(body.served_by, "mobile", 3.0, "мобильное приложение")
         return out
 
-    intent = "image"
+    intent = classify(text) if text else "chat"
     try:
         if intent == "browse":
             url = extract_url(text)
             if url:
                 ans = answer_from_url(url, text)
                 _credit(body.served_by, "browse", 1.0, "анализ сайта")
-                return {"type": "chat", "answer": ans}
+                sid = _persist_assistant(uid, body, text, ans)
+                return {"type": "chat", "answer": ans, "session_id": sid, "user_id": uid}
         if intent == "code":
             if is_big_project(text) and not is_build_cmd(text):
                 _credit(body.served_by, "plan", 1.0, "план проекта")
-                return {"type": "chat", "answer": propose(text)}
+                ans = propose(text)
+                sid = _persist_assistant(uid, body, text, ans)
+                return {"type": "chat", "answer": ans, "session_id": sid, "user_id": uid}
             out = build_zip(text, context=body.messages[:-1])
             if out.get("fallback"):
-                return {"type": "chat", "answer": out.get("text") or "Готово."}
+                ans = out.get("text") or "Готово."
+                sid = _persist_assistant(uid, body, text, ans)
+                return {"type": "chat", "answer": ans, "session_id": sid, "user_id": uid}
             out["type"] = "code"
             _credit(body.served_by, "code", 2.0, "код/zip")
             return out
         if intent == "image":
-            out = generate_image(text)
+            if body.background:
+                return _enqueue_bg(uid, body, "image", {
+                    "prompt": text, "photo_model_id": body.photo_model_id,
+                })
+            out = generate_image(
+                text, account_id=uid, photo_model_id=body.photo_model_id,
+            )
             out["type"] = "image"
             _credit(body.served_by, "image", 1.0, "картинка")
+            sid = _persist_assistant(uid, body, text, out)
+            out["session_id"] = sid
+            out["user_id"] = uid
             return out
         if intent == "search":
+            if body.background:
+                return _enqueue_bg(uid, body, "search", {"query": text, "prompt": text})
             out = answer_web(text)
             out["type"] = "search"
             _credit(body.served_by, "search", 1.0, "поиск")
+            sid = _persist_assistant(uid, body, text, out)
+            out["session_id"] = sid
             return out
         if intent == "slides":
+            if body.background:
+                return _enqueue_bg(uid, body, "slides", {"topic": text, "prompt": text})
             out = make_slides(text)
             out["type"] = "slides"
             _credit(body.served_by, "slides", 2.0, "презентация")
             return out
+    except DisallowedContent as e:
+        raise HTTPException(400, str(e))
     except Exception:
         pass
 
     try:
-        answer = chat(body.messages)
+        msgs = body.messages
+        try:
+            import chat_persist as cp
+            msgs = cp.packed_for_llm(body.messages, uid, bot_id=body.bot_id)
+        except Exception:
+            msgs = body.messages
+        answer = chat(msgs)
     except Exception as e:
         raise HTTPException(502, f"ошибка модели: {e}")
     _credit(body.served_by, "inference", 1.0, "чат")
-    return {"type": "chat", "answer": answer}
+    sid = _persist_assistant(uid, body, text, answer)
+    return {"type": "chat", "answer": answer, "session_id": sid, "user_id": uid}
 
 @app.post("/ask_law")
 def ask_law_endpoint(body: LawIn):

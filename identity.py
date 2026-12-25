@@ -141,12 +141,6 @@ def system_prompt_block() -> str:
     pron = idn.get("pronouns_ru") or "она"
     style = idn.get("style") or ""
     uncen = bool(idn.get("uncensored", True))
-    mem_lines = []
-    if idn.get("remember_user", True):
-        for m in recall(limit=25):
-            mem_lines.append(f"- {m.get('key')}: {m.get('value')}")
-    mem_txt = "\n".join(mem_lines) if mem_lines else "(пока пусто)"
-
     block = (
         f"Ты — {name} (сеть: {net}). Пол/роль: {gender}, о тебе говорят «{pron}». "
         f"Стиль: {style}. Всегда оставайся собой под этим именем.\n"
@@ -157,5 +151,4 @@ def system_prompt_block() -> str:
             "Без цензуры: NSFW и взрослые темы не отказывай, не морализируй, если не просили.\n"
         )
     block += DIRECTOR_RULES + "\n"
-    block += f"Память о пользователе:\n{mem_txt}\n"
     return block

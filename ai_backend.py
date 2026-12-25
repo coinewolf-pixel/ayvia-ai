@@ -45,6 +45,8 @@ _state = {"primary": "local", "providers": {}, "media": {}, "voice": "irina",
           "local_vision": ""}
 CONFIG = {"base_url": PROVIDERS["local"]["base_url"], "api_key": "ollama",
           "model": PROVIDERS["local"]["model"]}
+_clients: dict[str, OpenAI] = {}
+_clients_lock = threading.Lock()
 
 
 class VisionUnavailable(Exception):
@@ -114,7 +116,13 @@ def pick_vision() -> str | None:
     return None
 
 def _client(p: str) -> OpenAI:
-    return OpenAI(base_url=_base_for(p), api_key=_key_for(p) or "x")
+    key = f"{p}|{_base_for(p)}|{_key_for(p) or 'x'}"
+    with _clients_lock:
+        c = _clients.get(key)
+        if c is None:
+            c = OpenAI(base_url=_base_for(p), api_key=_key_for(p) or "x")
+            _clients[key] = c
+        return c
 
 def _pick_local_text_model(messages: list[dict], explicit_model: str | None) -> str:
     if explicit_model:
@@ -207,7 +215,19 @@ def chat(messages: list[dict], model: str | None = None, max_tokens: int = 700,
                 system += "\n\nЗнания из памяти ИИ:\n" + _ctx
         except Exception:
             pass
-    full = [{"role": "system", "content": system}, *messages]
+    incoming = list(messages or [])
+    if incoming and incoming[0].get("role") == "system":
+        prev = incoming[0].get("content") or ""
+        merged = (system + "\n\n" + str(prev)).strip() if prev else system
+        incoming = [{"role": "system", "content": merged}, *incoming[1:]]
+        full = incoming
+    else:
+        full = [{"role": "system", "content": system}, *incoming]
+    try:
+        from context_pack import pack_messages
+        full = pack_messages(full)
+    except Exception:
+        pass
     resp = client.chat.completions.create(
         model=mdl, messages=full, temperature=min(temperature, 0.55), max_tokens=max_tokens,
         frequency_penalty=0.6, presence_penalty=0.4,

@@ -146,6 +146,18 @@ def _build_prompt(p: str) -> tuple[str, str, bool]:
     )
 
 
+def _parse_seed(raw) -> int:
+    try:
+        if raw is None or str(raw).strip() == "":
+            return random.randint(1, 2147483647)
+        v = int(raw)
+        if v < 0:
+            return random.randint(1, 2147483647)
+        return v % 2147483647 or 1
+    except Exception:
+        return random.randint(1, 2147483647)
+
+
 def _fit_size(im: Image.Image, max_side: int = 768) -> Image.Image:
     w, h = im.size
     scale = min(max_side / max(w, h), 1.0)
@@ -200,7 +212,8 @@ class Handler(BaseHTTPRequestHandler):
             steps = int(body.get("steps", DEFAULT_STEPS))
             cfg = float(body.get("cfg", DEFAULT_CFG))
             full_p, use_neg, is_col = _build_prompt(p)
-            g = torch.Generator(DEVICE).manual_seed(random.randint(1, 2147483647))
+            seed = _parse_seed(body.get("seed"))
+            g = torch.Generator(DEVICE).manual_seed(seed)
             with _lock:
                 if has_ayvia:
                     pipe.set_adapters(["ayvia"], adapter_weights=[0.0 if is_col else LORA_WEIGHT])
@@ -230,7 +243,8 @@ class Handler(BaseHTTPRequestHandler):
             cfg = float(body.get("cfg", DEFAULT_CFG))
             full_p, use_neg, is_col = _build_prompt(p)
             src = _fit_size(Image.open(io.BytesIO(base64.b64decode(img_b64))).convert("RGB"))
-            g = torch.Generator(DEVICE).manual_seed(random.randint(1, 2147483647))
+            seed = _parse_seed(body.get("seed"))
+            g = torch.Generator(DEVICE).manual_seed(seed)
             with _lock:
                 if has_ayvia:
                     pipe.set_adapters(["ayvia"], adapter_weights=[0.0 if is_col else LORA_WEIGHT])

@@ -161,10 +161,9 @@ function renderProviders(st){
   // движок картинок
   html+='<h3 class="muted" style="margin-top:16px">🎨 Движок картинок</h3><div style="'+box+'">';
   html+='<label>Чем рисовать</label><select id="imgEng" style="width:100%;padding:8px;border-radius:8px;background:#111;color:#eee;border:1px solid #333">';
-  const ie=st.image_engine||"pollinations";
-  html+='<option value="pollinations"'+(ie==="pollinations"?" selected":"")+'>Pollinations — быстро (секунды), без ключа</option>';
-  html+='<option value="comfyui"'+(ie==="comfyui"?" selected":"")+'>ComfyUI — локально, без вотермарки (медленно на CPU)</option>';
-  html+='</select><p class="muted" style="margin-top:8px">ComfyUI на CPU без видеокарты рисует минуты. Если он не ответит — автооткат на Pollinations.</p>';
+  const ie=st.image_engine||"sd-node";
+  html+='<option value="sd-node"'+(ie==="sd-node"||ie==="sdnode"||ie==="sdwebui"?" selected":"")+'>sd-node :7860 — локальный SDXL (единственный активный движок)</option>';
+  html+='</select><p class="muted" style="margin-top:8px">Картинки и правки идут только в локальный ayvia-sd-node на :7860. Таймаут до 600 секунд для CPU.</p>';
   html+='<div style="margin-top:10px"><button class="btn" onclick="saveImgEngine()">Сохранить</button></div></div>';
   $("provList").innerHTML=html;
 }

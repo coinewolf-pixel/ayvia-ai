@@ -69,13 +69,29 @@ async def zakon(message: types.Message):
         await message.answer("Не получилось прочитать источник, попробуй позже.")
 
 
+async def _user_token(tg_id: str, name: str) -> str:
+    async with httpx.AsyncClient(base_url=SERVER, timeout=20) as c:
+        r = await c.post(
+            "/auth/service",
+            headers={"X-Ayvia-Service": BOT_TOKEN},
+            json={"external_id": f"tg:{tg_id}", "display_name": name or tg_id},
+        )
+        r.raise_for_status()
+        return r.json()["token"]
+
+
 @dp.message()
 async def talk(message: types.Message):
     try:
+        uid = str(message.from_user.id) if message.from_user else "unknown"
+        name = (message.from_user.full_name if message.from_user else "") or uid
+        token = await _user_token(uid, name)
         async with httpx.AsyncClient(base_url=SERVER, timeout=60) as c:
-            r = await c.post("/chat", json={
-                "messages": [{"role": "user", "content": message.text or ""}]
-            })
+            r = await c.post(
+                "/chat",
+                headers={"Authorization": f"Bearer {token}"},
+                json={"messages": [{"role": "user", "content": message.text or ""}]},
+            )
         await message.answer(r.json().get("answer", "…"))
     except Exception:
         await message.answer("ИИ сейчас недоступен, попробуй чуть позже.")
