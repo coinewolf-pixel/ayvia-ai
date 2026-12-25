@@ -80,10 +80,35 @@ def _enhance_edit_prompt(instruction: str) -> str:
     return base[:500]
 
 
+def _try_sd_node_edit(b64: str, eng: str, denoise: float = 0.45) -> dict | None:
+    url = (os.getenv("SD_NODE_URL") or "http://127.0.0.1:7860").rstrip("/")
+    try:
+        r = httpx.post(
+            f"{url}/edit",
+            json={"image_b64": b64, "prompt": eng, "denoise": denoise},
+            timeout=300,
+        )
+        r.raise_for_status()
+        if r.headers.get("content-type", "").startswith("image/"):
+            return {
+                "image_b64": base64.b64encode(r.content).decode(),
+                "mime": "image/png",
+                "engine": "sd-node-7860-edit",
+            }
+    except Exception:
+        pass
+    return None
+
+
 def edit_image(image_url: str, instruction: str) -> dict:
     """Редактирование: ComfyUI img2img, низкий denoise, сохранение лица."""
     _guard(instruction)
     eng = _enhance_edit_prompt(instruction)
+    b64 = image_url.split(",")[-1] if "," in image_url else image_url
+    denoise = float(os.getenv("SD_EDIT_DENOISE", "0.45"))
+    sd_res = _try_sd_node_edit(b64, eng, denoise=denoise)
+    if sd_res:
+        return {"prompt": instruction, "enhanced": eng, **sd_res, "type": "image"}
     try:
         import comfy
         if comfy.available():

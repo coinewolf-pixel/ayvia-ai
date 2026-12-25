@@ -103,7 +103,7 @@ if has_ayvia and (LORA_DIR / "adapter_model.safetensors").exists():
 
         sd = load_file(str(LORA_DIR / "adapter_model.safetensors"))
         clean_sd = {k.replace("base_model.model.", ""): v for k, v in sd.items()}
-        pipe.load_lora_weights(clean_sd, adapter_name="ayvia")
+        pipe.load_lora_weights(clean_sd, adapter_name="ayvia", prefix=None)
         pipe.set_adapters(["ayvia"], adapter_weights=[LORA_WEIGHT])
         print(f"[sd_node] AYVIA LoRA ON (weight={LORA_WEIGHT})", flush=True)
     except Exception as e:
@@ -132,16 +132,15 @@ NEG = (
 def _build_prompt(p: str) -> tuple[str, str, bool]:
     low = p.lower()
     is_col = any(w in low for w in ("ներկիր", "nerkir", "раскраск", "coloring", "line art"))
+    short_p = " ".join(p.split()[:42])
     if is_col:
         return (
-            f"coloring book page, clean bold black ink outlines of {p}, pure white background, no shading",
+            f"coloring book page, clean black ink outlines, white background, {short_p}",
             "color, colorful, gray, shading, gradient, 3d, photo, shadows, blurry",
             True,
         )
-    if "raw photo" in low or "photorealistic" in low:
-        return f"RAW photo, {p}, detailed eyes, realistic lighting, 85mm f/1.8", NEG, False
     return (
-        f"RAW photo, {p}, natural skin texture, detailed eyes, realistic lighting, sharp focus, 85mm f/1.8",
+        f"RAW photo, 85mm f/1.8, realistic lighting, natural skin, detailed eyes, {short_p}",
         NEG,
         False,
     )
