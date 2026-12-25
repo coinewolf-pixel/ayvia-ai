@@ -32,6 +32,8 @@
   let lastPrompt = "";
   let editMode = false;
   let audioEl = null;
+  let currentVoice = "irina";
+  let currentVoiceLabel = "Ирина (irina)";
   const blobCache = new Map();
   const TYP = '<span class="typing"><span></span><span></span><span></span></span>';
 
@@ -198,7 +200,7 @@
       $("userAva").textContent = (name[0] || "A").toUpperCase();
       showGate(false);
       if (window.ayviaResetScreen) window.ayviaResetScreen();
-      await Promise.all([refreshHist(), loadBots(), loadModels(), loadTasks(), loadCredits(), loadMemory(), checkHealth()]);
+      await Promise.all([refreshHist(), loadBots(), loadModels(), loadTasks(), loadCredits(), loadMemory(), checkHealth(), loadVoice()]);
       startTaskPoll();
       startHealthPoll();
     } catch (e) {
@@ -211,6 +213,7 @@
     sessionStorage.removeItem("ayvia_user_id");
     sessionStorage.removeItem("ayvia_user_name");
     currentBotId = null; currentBot = null; currentModelId = null; currentModelName = "";
+    currentVoice = "irina"; currentVoiceLabel = "Ирина (irina)";
     chatId = null; historyMsgs = []; bots = []; models = []; chats = []; tasks = [];
     blobCache.forEach((u) => URL.revokeObjectURL(u));
     blobCache.clear();
@@ -460,6 +463,7 @@
     setHeader();
     renderChats();
     closeDrawers();
+    await recoverSessionTasks();
   }
   async function deleteChat(id) {
     const { r, data } = await api("/chats/" + encodeURIComponent(userId()) + "/" + encodeURIComponent(id), {
@@ -534,7 +538,10 @@
       if (t) {
         if (t.status === "done") return t;
         if (taskFailed(t.status)) throw new Error(t.error || "задача завершилась с ошибкой");
-        if (bubbleEl) bubbleEl.innerHTML = TYP + " " + esc(progressLabel(kind || t.kind, t.status));
+        if (bubbleEl) {
+          bubbleEl.dataset.taskId = taskId;
+          bubbleEl.innerHTML = TYP + " " + esc(progressLabel(kind || t.kind, t.status));
+        }
         loadTasks();
       }
       await new Promise((res) => setTimeout(res, 2000));
@@ -550,6 +557,7 @@
     const taskId = data.task_id || (data.task && data.task.id);
     if (!taskId) throw new Error("сервер не вернул task_id");
     if (data.session_id) chatId = data.session_id;
+    bubbleEl.dataset.taskId = taskId;
     bubbleEl.innerHTML = TYP + " " + esc(progressLabel(kind, "queued"));
     startTaskPoll();
     loadTasks();
@@ -799,15 +807,18 @@
         return;
       }
       const t = d.type || "chat";
+      if (d.voice) applyVoiceState(d);
       if (t === "chat") {
         const a = d.answer || "Пустой ответ.";
         b.textContent = a;
         historyMsgs.push({ role: "assistant", content: a });
         refreshHist();
+        if (d.voice_changed) toast(d.voice_label ? ("Голос: " + d.voice_label) : "Голос изменён");
         if (spoken) { speak(a); spoken = false; }
       } else if (t === "task") {
         const taskId = d.task_id || (d.task && d.task.id);
         const kind = (d.task && d.task.kind) || "";
+        b.dataset.taskId = taskId || "";
         b.innerHTML = TYP + " " + esc(progressLabel(kind, "queued"));
         startTaskPoll(); loadTasks();
         try {
@@ -859,9 +870,13 @@
   async function speak(t) {
     t = (t || "").trim(); if (!t) return;
     try {
-      const r = await fetch(API + "/tts", { method: "POST", headers: authH(), body: JSON.stringify({ text: t }) });
+      const r = await fetch(API + "/tts", {
+        method: "POST", headers: authH(),
+        body: JSON.stringify({ text: t, voice: currentVoice, bot_id: currentBotId }),
+      });
       if (r.ok) {
         const d = await r.json();
+        if (d.voice) applyVoiceState(d);
         if (audioEl) { try { audioEl.pause(); } catch (e) {} }
         audioEl = new Audio("data:" + (d.mime || "audio/mpeg") + ";base64," + d.audio_b64);
         audioEl.play();
@@ -993,6 +1008,7 @@
     renderBots();
     setHeader();
     await loadMemory();
+    await loadVoice();
     closeDrawers();
   }
   async function deleteBot(id) {
@@ -1008,6 +1024,7 @@
     currentBotId = null; currentBot = null;
     newChat();
     loadMemory();
+    loadVoice();
     renderBots();
   }
 
@@ -1172,6 +1189,74 @@
     await loadMemory();
   }
 
+  function applyVoiceState(d) {
+    if (!d) return;
+    if (d.voice) currentVoice = d.voice;
+    if (d.voice_label) currentVoiceLabel = d.voice_label;
+    else if (d.voice) currentVoiceLabel = d.voice;
+  }
+  async function loadVoice() {
+    if (!token()) return;
+    try {
+      const q = currentBotId ? ("?bot_id=" + encodeURIComponent(currentBotId)) : "";
+      const { r, data } = await api("/voice" + q, { headers: authH() });
+      if (r.ok) applyVoiceState(data);
+    } catch (e) {}
+  }
+  function applyTaskResult(bubbleEl, task) {
+    if (!bubbleEl || !task) return;
+    const res = task.result || {};
+    if (taskFailed(task.status)) {
+      bubbleEl.innerHTML = '<span class="err">Ошибка фоновой задачи: ' + esc(task.error || "ошибка") + "</span>";
+      return;
+    }
+    if (task.status !== "done") {
+      bubbleEl.innerHTML = TYP + " " + esc(progressLabel(task.kind, task.status));
+      return;
+    }
+    if (res.image_b64) showImage(bubbleEl, res);
+    else if (res.html_b64) showSlides(bubbleEl, res);
+    else if (res.sources) showSearch(bubbleEl, res);
+    else bubbleEl.textContent = res.answer || res.report || "Готово.";
+  }
+  function syncTaskBubbles() {
+    document.querySelectorAll("[data-task-id]").forEach((el) => {
+      const id = el.getAttribute("data-task-id");
+      const t = tasks.find((x) => x.id === id);
+      if (!t) return;
+      if (t.status === "done" || taskFailed(t.status)) applyTaskResult(el, t);
+      else el.innerHTML = TYP + " " + esc(progressLabel(t.kind, t.status));
+    });
+  }
+  async function recoverSessionTasks() {
+    if (!chatId || !token()) return;
+    await loadTasks();
+    const mine = tasks.filter((t) => (t.session_id || "") === chatId);
+    const pending = mine.filter((t) => t.status === "queued" || t.status === "running");
+    const last = historyMsgs[historyMsgs.length - 1];
+    const needsResult = last && last.role === "user";
+    const done = mine.filter((t) => t.status === "done" || taskFailed(t.status));
+    if (needsResult && done.length) {
+      const t = done[0];
+      const b = bubble("ai", "");
+      b.dataset.taskId = t.id;
+      applyTaskResult(b, t);
+    }
+    for (const t of pending) {
+      const b = bubble("ai", "");
+      b.dataset.taskId = t.id;
+      b.innerHTML = TYP + " " + esc(progressLabel(t.kind, t.status));
+      waitTask(t.id, b, t.kind).then((finished) => {
+        applyTaskResult(b, finished);
+        refreshHist();
+        loadTasks();
+      }).catch((err) => {
+        b.innerHTML = '<span class="err">Ошибка фоновой задачи: ' + esc(err && err.message || err) + "</span>";
+        loadTasks();
+      });
+    }
+  }
+
   function taskBucket(t) {
     if (t.status === "failed" || t.status === "error") return "failed";
     if (t.status === "done") return "done";
@@ -1198,6 +1283,7 @@
       if (!r.ok) return;
       tasks = data.tasks || [];
       renderTasks();
+      syncTaskBubbles();
     } catch (e) {}
   }
   async function showTask(taskId) {

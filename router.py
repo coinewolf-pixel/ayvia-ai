@@ -7,6 +7,7 @@ import re
 import time
 from openai import OpenAI
 from ai_backend import CONFIG
+from intent import wants_photo_request, wants_web_search
 
 _classify_cache: dict[str, tuple[float, str]] = {}
 _CLASSIFY_TTL = 45.0
@@ -80,8 +81,8 @@ _RE_POSE = re.compile(
     re.I,
 )
 _RE_SEARCH = re.compile(
-    r"\b(naydi|naidi|najdi|poisk|poishi|poisch|zagugli|gugli|pogugli|novosti|pogoda)\b"
-    r"|\bkurs\b|найди|найти|поищ|погугл|поиск|новост|погода|в интернете|курс доллара", re.I)
+    r"\b(poisk|poishi|poisch|zagugli|gugli|pogugli|novosti|pogoda)\b"
+    r"|погугл|поиск в |новост|погода|в интернете|курс доллара", re.I)
 _RE_SLIDES = re.compile(r"\b(prezentac|slayd|slide)", re.I)
 
 _RE_BIG = re.compile(
@@ -156,13 +157,15 @@ def classify(text: str) -> str:
         return "github"
     if "zip" in low:
         return "code"
+    if wants_photo_request(t):
+        return "image"
     if _RE_IMG.search(low):
         question = t.endswith(("?", "？")) or bool(_RE_QUESTION.search(low))
         if not question or _RE_DRAW_VERB.search(low):
             return "image"
     if _RE_SLIDES.search(low):
         return "slides"
-    if _RE_SEARCH.search(low):
+    if wants_web_search(t) or _RE_SEARCH.search(low):
         return "search"
     if _RE_CODE.search(low) or is_build_cmd(low) or is_big_project(low):
         return "code"

@@ -1,0 +1,69 @@
+from __future__ import annotations
+"""Детекторы намерений: фото (кириллица + транслит) и явный поиск."""
+import re
+
+_PHOTO_WORD = re.compile(
+    r"(\bfoto\b|\bphoto\b|\bpicture\b|\bpic\b|\bselfie\b|"
+    r"фото|фотк|снимок|селфи|картинк)",
+    re.I,
+)
+_SEND_OR_MAKE = re.compile(
+    r"(atprav|otprav|отправ|prishl|пришл|skin(i|ь)?|скинь|скин|"
+    r"pokaji|pokazhi|pokaji|pokaz|покаж|дай\b|\bday\b|"
+    r"sdelay|sdelai|сделай|сделать|narisuy|нарисуй|generi|"
+    r"sbros|скидывай|кинь|kinь|\bkin\b)",
+    re.I,
+)
+_ASK_PHOTO = re.compile(
+    r"(est\s+u\s+teb[ya]|есть\s+у\s+теб|"
+    r"tvoyo\s+foto|tvoe\s+foto|тво[её]\s+фото|сво[её]\s+фото|svoe\s+foto|svoyo\s+foto|"
+    r"moe\s+foto|мо[её]\s+фото|foto\s+atprav|foto\s+otprav)",
+    re.I,
+)
+_PHOTO_QUESTION_ABOUT = re.compile(
+    r"^(что\s+такое|what\s+is|how\s+does|как\s+работает)\b",
+    re.I,
+)
+_SEARCH_EXPLICIT = re.compile(
+    r"("
+    r"погугл|загугл|в интернете|в сети|новост|погод|курс доллара|"
+    r"найди\s+в\s+(интернет|сети|гугл)|найти\s+в\s+(интернет|сети)|"
+    r"поищи\s+в\s+(интернет|сети)|поиск\s+в\s+(интернет|сети)|"
+    r"\b(gugli|pogugli|zagugli|novosti|pogoda)\b|"
+    r"\b(naydi|naidi|najdi)\b.+\b(internet|seti|google|gugl)\b|"
+    r"\bpoisk\b"
+    r")",
+    re.I,
+)
+
+
+def wants_photo_request(text: str) -> bool:
+    t = (text or "").strip()
+    if not t:
+        return False
+    if _PHOTO_QUESTION_ABOUT.search(t):
+        return False
+    if t.endswith(("?", "？")) and not _SEND_OR_MAKE.search(t) and not _ASK_PHOTO.search(t):
+        # «что такое фото?» остаётся чатом; «есть фото?» / «foto?» с просьбой — нет
+        if not _PHOTO_WORD.search(t):
+            return False
+        if re.match(r"^(что|как|why|what|how)\b", t, re.I):
+            return False
+    has_photo = bool(_PHOTO_WORD.search(t))
+    if not has_photo:
+        return False
+    if _ASK_PHOTO.search(t) or _SEND_OR_MAKE.search(t):
+        return True
+    # голое «фото девушки» / «foto» в короткой просьбе
+    if re.search(r"\b(foto|photo)\b", t, re.I) or re.search(r"фото", t, re.I):
+        if re.match(r"^(что|как|why|what|how)\b", t, re.I):
+            return False
+        return True
+    return False
+
+
+def wants_web_search(text: str) -> bool:
+    t = (text or "").strip()
+    if not t:
+        return False
+    return bool(_SEARCH_EXPLICIT.search(t))

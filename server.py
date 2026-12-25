@@ -141,6 +141,9 @@ class TtsIn(BaseModel):
     text: str
     lang: str | None = None
     voice: str | None = None
+    bot_id: str | None = None
+    account_id: str | None = None
+    user_id: str | None = None
 
 class ImageIn(BaseModel):
     prompt: str
@@ -361,7 +364,9 @@ def chat_endpoint(body: ChatIn, user: dict = Depends(current_user)):
         msgs = body.messages
         try:
             import chat_persist as cp
-            msgs = cp.packed_for_llm(body.messages, uid, bot_id=body.bot_id)
+            msgs = cp.packed_for_llm(
+                body.messages, uid, bot_id=body.bot_id, session_id=_session_id(body),
+            )
         except Exception:
             msgs = body.messages
         answer = chat(msgs, vision=has_img)
@@ -411,10 +416,19 @@ def learn_endpoint(body: LearnIn):
     return rep
 
 @app.post("/tts")
-def tts_endpoint(body: TtsIn):
+def tts_endpoint(body: TtsIn, user: dict = Depends(current_user)):
+    uid = _account(body, user)
     try:
         from voice import tts
-        return tts(body.text, body.lang, body.voice or get_voice())
+        from voice_prefs import get_voice as user_voice
+        chosen = (body.voice or "").strip() or user_voice(uid, body.bot_id)
+        out = tts(body.text, body.lang, chosen)
+        out["voice"] = out.get("voice") or chosen
+        out["user_id"] = uid
+        out["bot_id"] = body.bot_id or ""
+        return out
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(502, f"озвучка недоступна: {e}")
 
@@ -589,8 +603,65 @@ def _last_user_text(messages: list[dict]) -> str:
                         return p.get("text", "")
     return ""
 
-def _enqueue_bg(uid: str, body: AssistIn, kind: str, payload: dict) -> dict:
+def _persist_user_prompt(uid: str, body, user_text: str) -> str | None:
     sid = _session_id(body)
+    if not user_text:
+        return sid
+    try:
+        import chat_persist as cp
+        sess = cp.ensure_session(uid, session_id=sid, bot_id=getattr(body, "bot_id", None))
+        sid = sess["id"]
+        last = cp.load_messages(sid, limit=1)
+        already = last and last[-1].get("role") == "user" and user_text[:40] in str(last[-1].get("content") or "")
+        if not already:
+            cp.append_message(sid, "user", user_text)
+            cp.absorb_user_text(uid, user_text, bot_id=getattr(body, "bot_id", None))
+        return sid
+    except PermissionError:
+        raise HTTPException(404, "чат не найден")
+    except Exception as e:
+        print(f"[persist-user] {e}")
+        return sid
+
+
+def _bot_photo_payload(uid: str, bot_id: str, text: str, photo_model_id: str | None) -> dict:
+    import bots_manager as bm
+    import named_photo_models as npm
+
+    meta = bm.get_bot(uid, bot_id)
+    name = meta.get("name") or bot_id
+    gender = meta.get("gender") or "female"
+    persona = (meta.get("system_prompt") or meta.get("style") or "").strip()
+    bits = [
+        text,
+        f"photorealistic photo of {name}",
+        f"{gender} appearance",
+    ]
+    if persona:
+        bits.append(persona[:500])
+    pmid = photo_model_id
+    if not pmid:
+        named = npm.find_by_name(uid, name)
+        if named:
+            pmid = named["id"]
+            if named.get("appearance"):
+                bits.append(str(named["appearance"])[:400])
+    payload = {"prompt": ". ".join(x for x in bits if x), "photo_model_id": pmid}
+    try:
+        av = bm.get_avatar(uid, bot_id)
+        import base64
+        from pathlib import Path
+        raw = Path(av["path"]).read_bytes()
+        payload["reference_b64"] = base64.b64encode(raw).decode()
+    except Exception:
+        pass
+    return payload
+
+
+def _enqueue_bg(uid: str, body: AssistIn, kind: str, payload: dict) -> dict:
+    sid = _persist_user_prompt(uid, body, _last_user_text(body.messages)) or _session_id(body)
+    body.session_id = sid
+    body.chat_id = sid
     if kind in ("image", "edit", "image_edit"):
         import bg_tasks
         task = bg_tasks.enqueue_photo(
@@ -610,12 +681,48 @@ def _enqueue_bg(uid: str, body: AssistIn, kind: str, payload: dict) -> dict:
 def assistant_endpoint(body: AssistIn, user: dict = Depends(current_user)):
     uid = _account(body, user)
     text = _last_user_text(body.messages)
+
+    try:
+        from voice_prefs import apply_voice_command, get_voice as user_voice
+        switched = apply_voice_command(uid, text, bot_id=body.bot_id)
+        if switched:
+            sid = _persist_assistant(uid, body, text, switched["answer"])
+            switched["session_id"] = sid
+            switched["user_id"] = uid
+            switched["bot_id"] = body.bot_id
+            return switched
+    except Exception as e:
+        print(f"[voice] {e}")
+
+    from intent import wants_photo_request
+    photo_ask = bool(text) and (wants_photo_request(text) or classify(text) == "image")
+
     if body.bot_id:
         try:
             import bots_manager as bm
-            answer = bm.chat_as_bot(uid, body.bot_id, body.messages)
+            bm.get_bot(uid, body.bot_id)
+        except KeyError:
+            raise HTTPException(404, "бот не найден")
+        if photo_ask:
+            try:
+                payload = _bot_photo_payload(uid, body.bot_id, text, body.photo_model_id)
+                return _enqueue_bg(uid, body, "image", payload)
+            except ValueError as e:
+                raise HTTPException(400, str(e))
+            except Exception as e:
+                raise HTTPException(502, f"не удалось поставить задачу: {e}")
+        try:
+            import bots_manager as bm
+            answer = bm.chat_as_bot(
+                uid, body.bot_id, body.messages,
+                session_id=_session_id(body), persist=False,
+            )
             sid = _persist_assistant(uid, body, text, answer)
-            return {"type": "chat", "answer": answer, "bot_id": body.bot_id, "session_id": sid, "user_id": uid}
+            from voice_prefs import get_voice as user_voice
+            return {
+                "type": "chat", "answer": answer, "bot_id": body.bot_id,
+                "session_id": sid, "user_id": uid, "voice": user_voice(uid, body.bot_id),
+            }
         except KeyError:
             raise HTTPException(404, "бот не найден")
         except Exception as e:
@@ -733,7 +840,9 @@ def assistant_endpoint(body: AssistIn, user: dict = Depends(current_user)):
         msgs = body.messages
         try:
             import chat_persist as cp
-            msgs = cp.packed_for_llm(body.messages, uid, bot_id=body.bot_id)
+            msgs = cp.packed_for_llm(
+                body.messages, uid, bot_id=body.bot_id, session_id=_session_id(body),
+            )
         except Exception:
             msgs = body.messages
         answer = chat(msgs)
@@ -741,7 +850,11 @@ def assistant_endpoint(body: AssistIn, user: dict = Depends(current_user)):
         raise HTTPException(502, f"ошибка модели: {e}")
     _credit(body.served_by, "inference", 1.0, "чат")
     sid = _persist_assistant(uid, body, text, answer)
-    return {"type": "chat", "answer": answer, "session_id": sid, "user_id": uid}
+    from voice_prefs import get_voice as user_voice
+    return {
+        "type": "chat", "answer": answer, "session_id": sid, "user_id": uid,
+        "voice": user_voice(uid, body.bot_id),
+    }
 
 @app.post("/ask_law")
 def ask_law_endpoint(body: LawIn):

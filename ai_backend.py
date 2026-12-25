@@ -180,6 +180,8 @@ def _build_system(vision: bool) -> str:
         "\nУмеешь: чат, фото (генерация/правка), поиск, код+zip, презентации, голос, "
         "браузер-агент с экраном, память о пользователе. "
         "Транслит русского понимай как русский.\n"
+        "Не повторяй самопрезентацию и уже данные ответы. Если история чата есть — "
+        "продолжай разговор, опираясь на все предыдущие сообщения.\n"
     )
     try:
         from web_learner import relevant_context
@@ -232,10 +234,20 @@ def chat(messages: list[dict], model: str | None = None, max_tokens: int = 700,
         chat_timeout = float(os.getenv("AYVIA_CHAT_TIMEOUT", "90"))
     except Exception:
         chat_timeout = 90.0
-    resp = client.chat.completions.create(
+    create_kwargs = dict(
         model=mdl, messages=full, temperature=min(temperature, 0.55), max_tokens=max_tokens,
         frequency_penalty=0.6, presence_penalty=0.4,
-        timeout=max(15.0, chat_timeout))
+        timeout=max(15.0, chat_timeout),
+    )
+    if p in ("local", "local_vision") or "11434" in str(getattr(client, "base_url", "") or ""):
+        create_kwargs["extra_body"] = {
+            "options": {
+                "repeat_penalty": 1.18,
+                "repeat_last_n": 256,
+                "num_ctx": 8192,
+            }
+        }
+    resp = client.chat.completions.create(**create_kwargs)
     ans = resp.choices[0].message.content or ""
     ans = re.sub(r"<think>.*?</think>\s*", "", ans, flags=re.S)
     return ans.strip()

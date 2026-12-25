@@ -4,9 +4,9 @@ import json
 from typing import Any
 
 # Грубая оценка: ~4 символа на токен. Для qwen 7b на CPU держим запас.
-DEFAULT_MAX_CHARS = 12_000
-DEFAULT_MAX_MESSAGES = 16
-DEFAULT_MEMORY_CHARS = 1_800
+DEFAULT_MAX_CHARS = 24_000
+DEFAULT_MAX_MESSAGES = 64
+DEFAULT_MEMORY_CHARS = 2_400
 DEFAULT_MSG_CHARS = 2_400
 
 

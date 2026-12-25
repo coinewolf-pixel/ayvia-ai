@@ -311,7 +311,7 @@ def append_history(account_id: str, bot_id: str, role: str, content: str) -> Non
     cp.append_message(sess["id"], role, (content or "")[:8000])
 
 
-def recent_history(account_id: str, bot_id: str, limit: int = 20) -> list[dict]:
+def recent_history(account_id: str, bot_id: str, limit: int = 80) -> list[dict]:
     sess = _bot_session(account_id, bot_id)
     rows = cp.load_messages(sess["id"], limit=limit)
     return [{"ts": r.get("created_at"), "role": r.get("role"), "content": r.get("content")} for r in rows]
@@ -330,7 +330,10 @@ def system_for_bot(account_id: str, bot_id: str) -> str:
     block = (
         f"Ты — бот «{name}» (id={bot_id}). О тебе говорят «{pron}», роль/пол: {gender}. "
         f"Стиль: {style}. Всегда отвечай от лица этого бота, не путай с другими.\n"
-        "Отвечай на языке пользователя. Умеешь: чат, задачи, память, подсказки по коду/фото/поиску.\n"
+        "Отвечай на языке пользователя, включая русский транслит. "
+        "Умеешь: чат, задачи, память, подсказки по коду/фото/поиску.\n"
+        "Если разговор уже идёт, НЕ представляйся снова и не повторяй интро, приветствие "
+        "или уже сказанные ответы. Помни все предыдущие реплики этого чата и отвечай сразу по делу.\n"
     )
     if persona:
         block += f"Персона и инструкции этого бота:\n{persona}\n"
@@ -345,6 +348,8 @@ def chat_as_bot(
     bot_id: str,
     messages: list[dict],
     max_tokens: int = 2000,
+    session_id: str | None = None,
+    persist: bool = True,
 ) -> str:
     """Чат от лица конкретного бота с его system + изолированной памятью."""
     from ai_backend import chat as core_chat
@@ -361,37 +366,36 @@ def chat_as_bot(
     if incoming_users:
         user_text = incoming_users[-1]
 
-    # история бота + новые реплики клиента, без дубля последней user-фразы
-    hist = recent_history(account_id, bot_id, limit=16)
-    hist_msgs = [
-        {"role": h["role"], "content": h["content"]}
-        for h in hist
-        if h.get("role") in ("user", "assistant")
-    ]
-    client_msgs = [m for m in messages if m.get("role") in ("user", "assistant")]
-    if hist_msgs and client_msgs:
-        last_h = hist_msgs[-1]
-        first_c = client_msgs[0]
-        if last_h.get("role") == first_c.get("role") and last_h.get("content") == first_c.get("content"):
-            client_msgs = client_msgs[1:]
-        # если клиент прислал всю историю целиком — не склеиваем повторно
-        if len(client_msgs) >= 2 and hist_msgs:
-            client_texts = [str(m.get("content")) for m in client_msgs]
-            hist_texts = [str(m.get("content")) for m in hist_msgs]
-            if hist_texts and hist_texts[-1] in client_texts:
-                hist_msgs = []
-
+    sid = (session_id or "").strip() or None
+    if not sid:
+        try:
+            sid = _bot_session(account_id, bot_id)["id"]
+        except Exception:
+            sid = None
+    turns = cp.messages_for_llm(account_id, sid, messages, bot_id=bot_id, limit=80)
     packed = pack_messages(
-        [{"role": "system", "content": system}, *hist_msgs, *client_msgs],
+        [{"role": "system", "content": system}, *turns],
         extra_system="",
         memory_block="",
     )
     answer = core_chat(packed, max_tokens=max_tokens)
 
-    if user_text:
-        append_history(account_id, bot_id, "user", user_text)
-        cp.absorb_user_text(account_id, user_text, bot_id=bot_id)
-    append_history(account_id, bot_id, "assistant", answer)
+    if persist:
+        if sid:
+            sess = cp.get_session(sid)
+            if sess and sess.get("account_id") == account_id:
+                if user_text:
+                    last = cp.load_messages(sid, limit=1)
+                    already = last and last[-1].get("role") == "user" and user_text[:40] in str(last[-1].get("content") or "")
+                    if not already:
+                        cp.append_message(sid, "user", user_text)
+                    cp.absorb_user_text(account_id, user_text, bot_id=bot_id)
+                cp.append_message(sid, "assistant", answer)
+                return answer
+        if user_text:
+            append_history(account_id, bot_id, "user", user_text)
+            cp.absorb_user_text(account_id, user_text, bot_id=bot_id)
+        append_history(account_id, bot_id, "assistant", answer)
     return answer
 
 
