@@ -199,6 +199,12 @@ async function saveProv(id,primary){
 async function loadStats(){
   try{
     const s=await (await fetch(API+"/stats")).json();
+    if(!s || s.chain_available===false){
+      $("s_blocks").textContent="н/д"; $("s_part").textContent="н/д";
+      $("s_cred").textContent="н/д"; $("s_valid").textContent="н/д";
+      $("leader").innerHTML='<tr><td colspan=3 class="muted">Ayvia Chain недоступен.</td></tr>';
+      return;
+    }
     $("s_blocks").textContent=s.blocks; $("s_part").textContent=s.participants;
     $("s_cred").textContent=s.total_credits; $("s_valid").textContent=s.valid?"✓ ок":"✗";
     const tb=$("leader"); tb.innerHTML="";

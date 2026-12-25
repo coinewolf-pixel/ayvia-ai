@@ -67,3 +67,32 @@ def wants_web_search(text: str) -> bool:
     if not t:
         return False
     return bool(_SEARCH_EXPLICIT.search(t))
+
+
+_SCREEN_AGENT = re.compile(
+    r"("
+    r"экран\s*ии|экране\s*ии|screen\s*agent|browser\s*agent|браузер[- ]?агент|"
+    r"\b(открой|otkroy|зайди|zaydi|зайти)\b|"
+    r"\b(open|visit|browse|goto)\b|"
+    r"посмотри сайт|изучи сайт|"
+    r"\b(скачай|скачать|download)\b|"
+    r"(найди|поищи|search).{0,48}(на сайте|on (the )?site|в браузере|in (the )?browser)"
+    r")",
+    re.I,
+)
+_SCREEN_QUESTION = re.compile(
+    r"^(что|как|why|what|how|зачем|почему)\b",
+    re.I,
+)
+
+
+def wants_screen_agent(text: str) -> bool:
+    """User command to open/browse/download through the live AI screen agent."""
+    t = (text or "").strip()
+    if not t:
+        return False
+    if (t.endswith(("?", "？")) or _SCREEN_QUESTION.search(t)) and not re.search(
+        r"https?://|(?:[a-z0-9-]+\.)+[a-z]{2,}", t, re.I
+    ):
+        return False
+    return bool(_SCREEN_AGENT.search(t))

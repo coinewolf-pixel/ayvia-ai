@@ -84,6 +84,7 @@ async function load(){
   }catch(e){$("hint").textContent="Не удалось получить баланс. Сервер запущен?";return}
   try{
     const l=await (await fetch(API+"/ledger")).json();
+    if(!l || l.chain_available===false){$("hint").textContent="Ayvia Chain недоступен."; $("workPanel").style.display="none"; return}
     const rows=[];
     (l.blocks||[]).forEach(bl=>(bl.records||[]).forEach(r=>{if(r.worker_id===id)rows.push(r)}));
     rows.reverse();

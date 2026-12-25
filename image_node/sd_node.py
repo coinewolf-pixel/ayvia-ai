@@ -69,9 +69,31 @@ _ACTIVE = {
 }
 
 
+def _env_thread_count(name: str) -> int | None:
+    raw = (os.getenv(name) or "").strip()
+    if not raw:
+        return None
+    try:
+        value = int(raw)
+    except Exception:
+        return None
+    if value < 1:
+        return None
+    return value
+
+
 def _cpu_infer_threads() -> int:
-    """Leave cores free for uvicorn + Ollama while SDXL runs on CPU."""
+    """Leave cores free for uvicorn + Ollama while SDXL runs on CPU.
+
+    Explicit SD_NUM_THREADS wins, then OMP_NUM_THREADS (systemd drop-in),
+    otherwise reserve cores from the machine CPU count.
+    """
     n = os.cpu_count() or 4
+    explicit = _env_thread_count("SD_NUM_THREADS")
+    if explicit is None:
+        explicit = _env_thread_count("OMP_NUM_THREADS")
+    if explicit is not None:
+        return max(1, min(explicit, n))
     if n >= 8:
         reserved = 4
     elif n >= 4:
@@ -326,7 +348,8 @@ def load_runtime(selection: dict | None = None) -> dict:
 
 NEG = (
     "extra limbs, extra legs, extra arms, detached limb, fused limbs, bad anatomy, "
-    "deformed body, mutated hands, extra fingers, deformed face, cross-eyed, "
+    "deformed body, mutated hands, extra fingers, deformed face, deformed mouth, "
+    "bad teeth, cross-eyed, pixelated, artifacts, "
     "oil painting, painterly, illustration, cgi, 3d render, plastic skin, "
     "airbrushed, blurry, low quality, jpeg artifacts, watermark, text"
 )

@@ -38,8 +38,8 @@ def hf_sync_status(
     x_ayvia_token: str | None = Header(default=None),
     x_ayvia_admin_key: str | None = Header(default=None),
 ):
-    require_hf_sync_auth(key, authorization, x_ayvia_token, x_ayvia_admin_key)
-    return sync.public_status()
+    auth_info = require_hf_sync_auth(key, authorization, x_ayvia_token, x_ayvia_admin_key)
+    return sync.public_status(include_paths=auth_info.get("role") == "admin")
 
 
 @router.post("/api/hf-sync/run")
@@ -49,8 +49,8 @@ def hf_sync_run(
     x_ayvia_token: str | None = Header(default=None),
     x_ayvia_admin_key: str | None = Header(default=None),
 ):
-    require_hf_sync_auth(key, authorization, x_ayvia_token, x_ayvia_admin_key)
+    auth_info = require_hf_sync_auth(key, authorization, x_ayvia_token, x_ayvia_admin_key)
     started = sync.start_background_sync()
-    status = sync.public_status()
+    status = sync.public_status(include_paths=auth_info.get("role") == "admin")
     status.update(started)
     return status

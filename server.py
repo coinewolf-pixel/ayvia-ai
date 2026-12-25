@@ -26,6 +26,7 @@ from coder import build_zip, propose
 from media import generate_image, make_slides, DisallowedContent
 from websearch import answer_web
 from router import classify, is_big_project, is_build_cmd, extract_url, is_mobile, is_learn
+from intent import wants_screen_agent, wants_web_search
 from mobile_builder import build_mobile_zip
 from web_learner import learn_topic
 from github_publisher import list_repos, read_repo_file, publish_files
@@ -628,6 +629,41 @@ def _persist_user_prompt(uid: str, body, user_text: str) -> str | None:
         return sid
 
 
+def _bot_wants_screen_agent(text: str) -> bool:
+    t = (text or "").strip()
+    if not t:
+        return False
+    return bool(wants_screen_agent(t) or wants_web_search(t) or extract_url(t))
+
+
+def _maybe_start_bot_screen_agent(uid: str, body: AssistIn, text: str) -> dict | None:
+    if not body.bot_id or not _bot_wants_screen_agent(text):
+        return None
+    from autonomous_agent import start_for_user
+    from voice_prefs import get_voice as user_voice
+
+    started = start_for_user(uid, text)
+    if started.get("ok"):
+        answer = (
+            "Запускаю Экран ИИ и выполняю задачу в браузере: "
+            + text
+        )
+    else:
+        answer = started.get("error") or "Не удалось запустить Экран ИИ."
+    sid = _persist_assistant(uid, body, text, answer)
+    return {
+        "type": "chat",
+        "answer": answer,
+        "bot_id": body.bot_id,
+        "session_id": sid,
+        "user_id": uid,
+        "voice": user_voice(uid, body.bot_id),
+        "screen_agent": bool(started.get("ok")),
+        "screen_goal": text,
+        "screen_started": started,
+    }
+
+
 def _bot_photo_payload(uid: str, bot_id: str, text: str, photo_model_id: str | None) -> dict:
     import bots_manager as bm
     import named_photo_models as npm
@@ -732,6 +768,9 @@ def assistant_endpoint(body: AssistIn, user: dict = Depends(current_user)):
                 raise HTTPException(400, str(e))
             except Exception as e:
                 raise HTTPException(502, f"не удалось поставить задачу: {e}")
+        screen_reply = _maybe_start_bot_screen_agent(uid, body, text)
+        if screen_reply is not None:
+            return screen_reply
         try:
             import bots_manager as bm
             answer = bm.chat_as_bot(
@@ -891,22 +930,53 @@ def balance_endpoint(worker_id: str):
     except Exception as e:
         raise HTTPException(502, f"блокчейн недоступен: {e}")
 
+def _chain_down_ledger() -> dict:
+    return {
+        "chain_available": False,
+        "blocks": [],
+        "length": None,
+        "valid": None,
+        "balances": {},
+        "detail": "блокчейн недоступен",
+    }
+
+
+def _chain_down_stats() -> dict:
+    return {
+        "chain_available": False,
+        "blocks": None,
+        "valid": None,
+        "participants": None,
+        "total_credits": None,
+        "leaderboard": [],
+        "detail": "блокчейн недоступен",
+    }
+
+
 @app.get("/ledger")
 def ledger_endpoint():
     try:
-        return httpx.get(f"{CHAIN_URL}/chain", timeout=10).json()
-    except Exception as e:
-        raise HTTPException(502, f"блокчейн недоступен: {e}")
+        data = httpx.get(f"{CHAIN_URL}/chain", timeout=10).json()
+    except Exception:
+        return _chain_down_ledger()
+    if isinstance(data, dict):
+        data = dict(data)
+        data.setdefault("chain_available", True)
+        return data
+    return _chain_down_ledger()
 
 @app.get("/stats")
 def stats_endpoint():
     try:
         data = httpx.get(f"{CHAIN_URL}/chain", timeout=10).json()
-    except Exception as e:
-        raise HTTPException(502, f"блокчейн недоступен: {e}")
+    except Exception:
+        return _chain_down_stats()
+    if not isinstance(data, dict):
+        return _chain_down_stats()
     bal = {k: v for k, v in (data.get("balances") or {}).items() if k and k != "GENESIS"}
     leaders = sorted(bal.items(), key=lambda x: x[1], reverse=True)[:20]
     return {
+        "chain_available": True,
         "blocks": data.get("length", 0),
         "valid": data.get("valid"),
         "participants": len(bal),
