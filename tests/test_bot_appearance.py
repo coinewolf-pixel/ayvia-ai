@@ -437,4 +437,4 @@ def test_frontend_has_real_bot_appearance_controls():
     assert "/api/bots/" in js
     assert "generate-avatar" in js
     assert "avatar_assigned" in js
-    assert "app.js?v=20261225-10" in html
+    assert "app.js?v=20261225-11" in html
