@@ -1,0 +1,259 @@
+from __future__ import annotations
+"""
+Персистентные чаты и долгая память (основной ассистент и боты).
+Изоляция: account_id + bot_id (пустой bot_id = главный чат Ayvia).
+"""
+import json
+import re
+from typing import Any
+
+import core_store as store
+from context_pack import content_to_text, format_memory, pack_messages
+
+_NAME_RE = re.compile(
+    r"(?:меня зовут|my name is|i am|i'm|im)\s+([A-Za-zА-Яа-яЁё]{2,40})",
+    re.I,
+)
+_REMEMBER_RE = re.compile(
+    r"(?:запомни|remember(?:\s+that)?|запиши)\s*[:\-]?\s*(.+)$",
+    re.I | re.S,
+)
+_LIKE_RE = re.compile(
+    r"(?:я люблю|мне нравится|i like|i love)\s+(.{2,80})$",
+    re.I,
+)
+
+
+def _bot_key(bot_id: str | None) -> str:
+    return (bot_id or "").strip()
+
+
+def ensure_session(
+    account_id: str,
+    session_id: str | None = None,
+    bot_id: str | None = None,
+    title: str | None = None,
+) -> dict:
+    store.init()
+    acc = (account_id or "default").strip() or "default"
+    bid = _bot_key(bot_id)
+    sid = (session_id or "").strip()
+    if sid:
+        row = store.query_one("SELECT * FROM sessions WHERE id=?", (sid,))
+        if row:
+            if row["account_id"] != acc:
+                raise PermissionError("session belongs to another account")
+            return row
+    sid = sid or store.new_id(18)
+    ts = store.now()
+    store.execute(
+        "INSERT INTO sessions (id, account_id, bot_id, title, created_at, updated_at) "
+        "VALUES (?,?,?,?,?,?)",
+        (sid, acc, bid, (title or "Чат")[:120], ts, ts),
+    )
+    return store.query_one("SELECT * FROM sessions WHERE id=?", (sid,)) or {
+        "id": sid, "account_id": acc, "bot_id": bid, "title": title or "Чат",
+        "created_at": ts, "updated_at": ts,
+    }
+
+
+def list_sessions(account_id: str, bot_id: str | None = None, limit: int = 40) -> list[dict]:
+    store.init()
+    acc = (account_id or "default").strip() or "default"
+    if bot_id is None:
+        rows = store.query(
+            "SELECT * FROM sessions WHERE account_id=? ORDER BY updated_at DESC LIMIT ?",
+            (acc, limit),
+        )
+    else:
+        rows = store.query(
+            "SELECT * FROM sessions WHERE account_id=? AND bot_id=? "
+            "ORDER BY updated_at DESC LIMIT ?",
+            (acc, _bot_key(bot_id), limit),
+        )
+    return rows
+
+
+def get_session(session_id: str) -> dict | None:
+    store.init()
+    return store.query_one("SELECT * FROM sessions WHERE id=?", (session_id,))
+
+
+def _encode_content(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    return json.dumps(content, ensure_ascii=False)
+
+
+def decode_content(raw: str) -> Any:
+    if raw is None:
+        return ""
+    s = str(raw)
+    if s[:1] in ("{", "["):
+        try:
+            return json.loads(s)
+        except Exception:
+            return s
+    return s
+
+
+def append_message(
+    session_id: str,
+    role: str,
+    content: Any,
+    extra: dict | None = None,
+) -> dict:
+    store.init()
+    sess = get_session(session_id)
+    if not sess:
+        raise KeyError("session not found")
+    mid = store.new_id(18)
+    ts = store.now()
+    store.execute(
+        "INSERT INTO messages (id, session_id, role, content, extra_json, created_at) "
+        "VALUES (?,?,?,?,?,?)",
+        (mid, session_id, role, _encode_content(content)[:200_000], store.dumps(extra) if extra else None, ts),
+    )
+    title = sess.get("title") or "Чат"
+    if role == "user" and (not title or title == "Чат"):
+        title = content_to_text(content).strip().replace("\n", " ")[:42] or "Чат"
+    store.execute(
+        "UPDATE sessions SET updated_at=?, title=? WHERE id=?",
+        (ts, title, session_id),
+    )
+    return {"id": mid, "session_id": session_id, "role": role, "content": content, "created_at": ts}
+
+
+def load_messages(session_id: str, limit: int = 200) -> list[dict]:
+    store.init()
+    rows = store.query(
+        "SELECT id, role, content, extra_json, created_at FROM messages "
+        "WHERE session_id=? ORDER BY created_at ASC, id ASC",
+        (session_id,),
+    )
+    if limit and len(rows) > limit:
+        rows = rows[-limit:]
+    out = []
+    for r in rows:
+        item = {
+            "id": r["id"],
+            "role": r["role"],
+            "content": decode_content(r["content"]),
+            "created_at": r["created_at"],
+        }
+        extra = store.loads(r.get("extra_json"), None)
+        if extra:
+            item["extra"] = extra
+        out.append(item)
+    return out
+
+
+def as_llm_messages(session_id: str, limit: int = 40) -> list[dict]:
+    msgs = load_messages(session_id, limit=limit)
+    return [{"role": m["role"], "content": m["content"]} for m in msgs if m.get("role") in ("user", "assistant", "system")]
+
+
+def remember(
+    account_id: str,
+    key: str,
+    value: str,
+    bot_id: str | None = None,
+) -> None:
+    if not key or value is None:
+        return
+    store.init()
+    acc = (account_id or "default").strip() or "default"
+    store.execute(
+        "INSERT INTO memory_facts (account_id, bot_id, key, value, updated_at) "
+        "VALUES (?,?,?,?,?) "
+        "ON CONFLICT(account_id, bot_id, key) DO UPDATE SET "
+        "value=excluded.value, updated_at=excluded.updated_at",
+        (acc, _bot_key(bot_id), str(key)[:120], str(value)[:4000], store.now()),
+    )
+
+
+def recall(account_id: str, bot_id: str | None = None, limit: int = 40) -> list[dict]:
+    store.init()
+    acc = (account_id or "default").strip() or "default"
+    return store.query(
+        "SELECT key, value, updated_at FROM memory_facts "
+        "WHERE account_id=? AND bot_id=? ORDER BY updated_at DESC LIMIT ?",
+        (acc, _bot_key(bot_id), limit),
+    )
+
+
+def forget(account_id: str, key: str, bot_id: str | None = None) -> bool:
+    store.init()
+    acc = (account_id or "default").strip() or "default"
+    cur = store.execute(
+        "DELETE FROM memory_facts WHERE account_id=? AND bot_id=? AND key=?",
+        (acc, _bot_key(bot_id), key),
+    )
+    return cur.rowcount > 0
+
+
+def extract_facts(text: str) -> list[tuple[str, str]]:
+    t = (text or "").strip()
+    if not t:
+        return []
+    found: list[tuple[str, str]] = []
+    m = _NAME_RE.search(t)
+    if m:
+        found.append(("user_name", m.group(1)))
+    m = _REMEMBER_RE.search(t)
+    if m:
+        found.append(("note", m.group(1).strip()[:500]))
+    m = _LIKE_RE.search(t)
+    if m:
+        found.append(("likes", m.group(1).strip()[:200]))
+    return found
+
+
+def absorb_user_text(account_id: str, text: str, bot_id: str | None = None) -> None:
+    for k, v in extract_facts(text):
+        remember(account_id, k, v, bot_id=bot_id)
+
+
+def memory_block(account_id: str, bot_id: str | None = None, limit: int = 30) -> str:
+    return format_memory(recall(account_id, bot_id=bot_id, limit=limit))
+
+
+def packed_for_llm(
+    messages: list[dict],
+    account_id: str,
+    bot_id: str | None = None,
+    extra_system: str = "",
+) -> list[dict]:
+    return pack_messages(
+        messages,
+        memory_block=memory_block(account_id, bot_id=bot_id),
+        extra_system=extra_system,
+    )
+
+
+def record_turn(
+    account_id: str,
+    session_id: str | None,
+    user_content: Any,
+    assistant_content: Any,
+    bot_id: str | None = None,
+    extra: dict | None = None,
+) -> str:
+    sess = ensure_session(account_id, session_id=session_id, bot_id=bot_id)
+    sid = sess["id"]
+    if user_content is not None:
+        append_message(sid, "user", user_content)
+        absorb_user_text(account_id, content_to_text(user_content), bot_id=bot_id)
+    if assistant_content is not None:
+        append_message(sid, "assistant", assistant_content, extra=extra)
+    return sid
+
+
+def delete_session(account_id: str, session_id: str) -> bool:
+    store.init()
+    sess = get_session(session_id)
+    if not sess or sess["account_id"] != account_id:
+        return False
+    store.execute("DELETE FROM messages WHERE session_id=?", (session_id,))
+    store.execute("DELETE FROM sessions WHERE id=?", (session_id,))
+    return True

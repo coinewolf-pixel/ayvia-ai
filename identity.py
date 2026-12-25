@@ -141,11 +141,9 @@ def system_prompt_block() -> str:
     pron = idn.get("pronouns_ru") or "она"
     style = idn.get("style") or ""
     uncen = bool(idn.get("uncensored", True))
-    mem_lines = []
-    if idn.get("remember_user", True):
-        for m in recall(limit=25):
-            mem_lines.append(f"- {m.get('key')}: {m.get('value')}")
-    mem_txt = "\n".join(mem_lines) if mem_lines else "(пока пусто)"
+    # Память пользователя НЕ кладём в общий system prompt: иначе факты одного
+    # аккаунта попадут в чужой чат. Персональная память инжектится в server/chat_persist.
+    mem_txt = "(персональная память подставляется отдельно для каждого user_id)"
 
     block = (
         f"Ты — {name} (сеть: {net}). Пол/роль: {gender}, о тебе говорят «{pron}». "

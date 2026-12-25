@@ -99,6 +99,25 @@
   @keyframes pulse{50%{box-shadow:0 0 0 6px rgba(255,91,91,.12)}}
   .hint{text-align:center;color:var(--muted);font-size:11px;margin-top:8px}
 
+  #authGate{position:fixed;inset:0;background:rgba(6,7,8,.92);z-index:80;display:flex;align-items:center;justify-content:center}
+  #authGate .box{width:min(380px,92vw);background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:22px}
+  #authGate h2{margin-bottom:8px}#authGate p{color:var(--muted);font-size:13px;margin-bottom:12px}
+  #authGate input{width:100%;background:#0c0e15;border:1px solid var(--line2);border-radius:10px;padding:10px 12px;color:var(--text);margin:6px 0;font:inherit}
+  #authGate .row{display:flex;gap:8px;margin-top:10px}
+  #authGate button{flex:1;border:0;border-radius:10px;padding:10px;font-weight:600;cursor:pointer}
+  #authGate .go{background:linear-gradient(100deg,var(--g1),var(--g2));color:#140f04}
+  #authGate .alt{background:transparent;border:1px solid var(--line2);color:var(--text)}
+  .panelx{display:none;position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:70}
+  .panelx.on{display:flex;justify-content:flex-end}
+  .panelx .card{width:min(420px,100vw);height:100%;background:var(--bg2);border-left:1px solid var(--line2);padding:18px;overflow:auto}
+  .panelx h3{margin-bottom:10px}.panelx input,.panelx textarea,.panelx select{width:100%;background:#0c0e15;border:1px solid var(--line2);border-radius:10px;padding:9px 11px;color:var(--text);margin:5px 0 8px;font:inherit}
+  .plist{display:flex;flex-direction:column;gap:6px;margin:10px 0}
+  .pitem{padding:10px;border:1px solid var(--line2);border-radius:10px;cursor:pointer;background:var(--panel)}
+  .pitem.on{border-color:var(--gold);color:var(--gold)}
+  .ghostbtn{display:flex;align-items:center;justify-content:center;background:transparent;color:var(--text);border:1px solid var(--line2);border-radius:12px;padding:10px;font-weight:600;font-size:13px;cursor:pointer;margin-top:8px;width:100%}
+  .panelx input[type=file]{padding:8px;color:var(--muted)}
+  .tiny{font-size:12px;color:var(--muted)}
+  .taskchip{font-size:11px;padding:2px 7px;border-radius:99px;border:1px solid var(--line);margin-left:6px}
   .mnav{display:none}
   @media(max-width:1000px){
     .layout{grid-template-columns:1fr}.side{display:none}
@@ -116,6 +135,20 @@
 </style>
 </head>
 <body>
+<div id="authGate">
+  <div class="box">
+    <h2 class="serif">Вход в Ayvia</h2>
+    <p>Каждый аккаунт видит только свои чаты, ботов, задачи и модели. Вкладка хранит свою сессию.</p>
+    <input id="authEmail" type="email" placeholder="email">
+    <input id="authPass" type="password" placeholder="пароль (от 6 символов)">
+    <input id="authName" type="text" placeholder="имя (для регистрации)">
+    <div class="tiny" id="authMsg"></div>
+    <div class="row">
+      <button class="go" onclick="doLogin()">Войти</button>
+      <button class="alt" onclick="doRegister()">Регистрация</button>
+    </div>
+  </div>
+</div>
 <div class="layout">
 
   <aside class="side">
@@ -131,6 +164,9 @@
       <div class="ni" onclick="window.open('/photo/','_blank')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg> Фото-студия</div>
       <div class="ni" onclick="window.open('/comfy/','_blank')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg> Картинки (ComfyUI)</div>
       <div class="ni" onclick="location.href='memory.html'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a5 5 0 0 0-5 5c0 1 .3 1.8.7 2.5A4 4 0 0 0 6 13a4 4 0 0 0 3 3.9V20a2 2 0 0 0 4 0M12 2a5 5 0 0 1 5 5c0 1-.3 1.8-.7 2.5A4 4 0 0 1 18 13a4 4 0 0 1-3 3.9"/></svg> Память ИИ</div>
+      <div class="ni" onclick="openPanel('botsPanel')">Боты</div>
+      <div class="ni" onclick="openPanel('modelsPanel')">Модели фото</div>
+      <div class="ni" onclick="openPanel('tasksPanel')">Фоновые задачи</div>
     </nav>
     <div class="histhead" id="histHead" onclick="toggleHist()"><span>История</span>
       <svg class="ch" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></div>
@@ -141,7 +177,7 @@
   <div class="main">
     <div class="top">
       <div class="credits"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="#e9c45a" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l2.2 6.3L20.5 11l-6.3 2.2L12 20l-2.2-6.8L3.5 11l6.3-2.7z"/></svg> <span class="c">2 450</span> кредитов <span class="pl">＋</span></div>
-      <div class="user"><div class="ava">A</div><div><b>Владелец</b><small>Ayvia</small></div></div>
+      <div class="user"><div class="ava" id="userAva">A</div><div><b id="userName">Гость</b><small id="userMeta">войдите в аккаунт</small></div></div>
     </div>
 
     <div class="scroll">
@@ -176,8 +212,42 @@
         <button class="ib" title="Открыть страницу" onclick="webAsk()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18A15 15 0 0 1 12 3z"/></svg></button>
         <button class="ib send" onclick="send()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2L11 13M22 2l-7 20-4-9-9-4z"/></svg></button>
       </div>
-      <div class="hint">Ayvia AI может ошибаться. Enter — отправить, Shift+Enter — новая строка.</div>
+      <div class="hint">Ayvia AI может ошибаться. Enter — отправить, Shift+Enter — новая строка. <span id="activeBotHint"></span> <span id="activeModelHint"></span></div>
     </div>
+  </div>
+</div>
+
+<div class="panelx" id="botsPanel" onclick="if(event.target===this)closePanels()">
+  <div class="card">
+    <h3>Мои боты</h3>
+    <p class="tiny">У каждого бота своя персона, история и память.</p>
+    <input id="botName" placeholder="имя бота">
+    <textarea id="botPersona" rows="3" placeholder="системный промпт / персона"></textarea>
+    <input id="botStyle" placeholder="стиль">
+    <button class="newbtn" onclick="createBot()">Создать бота</button>
+    <button class="ib" style="width:auto;padding:0 10px" onclick="selectMainChat()">Основной чат Ayvia</button>
+    <div class="plist" id="botsList"></div>
+    <button class="ghostbtn" onclick="deleteSelectedBot()">Удалить выбранного</button>
+  </div>
+</div>
+<div class="panelx" id="modelsPanel" onclick="if(event.target===this)closePanels()">
+  <div class="card">
+    <h3>Именные модели</h3>
+    <p class="tiny">Имя, внешность, seed и референс. Упоминание имени в запросе подставит профиль.</p>
+    <input id="pmName" placeholder="имя, например Anna">
+    <textarea id="pmAppearance" rows="3" placeholder="внешность / черты"></textarea>
+    <input id="pmDesc" placeholder="описание">
+    <input id="pmSeed" placeholder="seed (необязательно)">
+    <input id="pmRef" type="file" accept="image/*">
+    <button class="newbtn" onclick="createPhotoModel()">Сохранить модель</button>
+    <div class="plist" id="modelsList"></div>
+  </div>
+</div>
+<div class="panelx" id="tasksPanel" onclick="if(event.target===this)closePanels()">
+  <div class="card">
+    <h3>Фоновые задачи</h3>
+    <p class="tiny">Картинки, поиск и длинные задачи не блокируют чат и переживают обновление страницы.</p>
+    <div class="plist" id="tasksList"></div>
   </div>
 </div>
 
@@ -191,9 +261,47 @@
 const $=id=>document.getElementById(id);
 // Адрес сервера: из ?api=..., иначе из памяти, иначе тот же сайт (туннель/локально)
 const API=(()=>{const p=new URLSearchParams(location.search).get('api');
-  if(p){localStorage.setItem('ayvia_api',p.replace(/\/+$/,''));history.replaceState({},'',location.pathname);}
+  if(p){localStorage.setItem('ayvia_api',p.replace(/\/+$/,''));window.history.replaceState({},'',location.pathname);}
   return localStorage.getItem('ayvia_api')||'';})();
 let history=[];let pendingImg=null;let spoken=false;let recog=null;let chatId=null;
+let currentBotId=null;let currentModelId=null;let taskTimer=null;
+function token(){return sessionStorage.getItem('ayvia_token')||''}
+function userId(){return sessionStorage.getItem('ayvia_user_id')||''}
+function authH(extra){const h=Object.assign({"Content-Type":"application/json"}, extra||{}); const t=token(); if(t) h["Authorization"]="Bearer "+t; return h}
+function chatKey(){return 'ayvia_chats_'+(userId()||'anon')}
+function showGate(on){const g=$("authGate"); if(g) g.style.display=on?'flex':'none'}
+async function doRegister(){await authSubmit('/auth/register')}
+async function doLogin(){await authSubmit('/auth/login')}
+async function authSubmit(path){
+  const email=($("authEmail").value||'').trim(); const password=$("authPass").value||'';
+  const display_name=($("authName").value||'').trim();
+  $("authMsg").textContent='';
+  try{
+    const r=await fetch(API+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email,password,display_name})});
+    const d=await r.json();
+    if(!r.ok){$("authMsg").textContent=d.detail||'ошибка входа';return;}
+    sessionStorage.setItem('ayvia_token', d.token);
+    sessionStorage.setItem('ayvia_user_id', d.user_id|| (d.user&&d.user.id) || '');
+    sessionStorage.setItem('ayvia_user_name', (d.user&& (d.user.display_name||d.user.email)) || email);
+    afterAuth();
+  }catch(e){$("authMsg").textContent='нет связи с сервером';}
+}
+async function afterAuth(){
+  if(!token()){showGate(true);return;}
+  try{
+    const r=await fetch(API+'/auth/me',{headers:authH()});
+    if(!r.ok){sessionStorage.removeItem('ayvia_token');showGate(true);return;}
+    const d=await r.json();
+    sessionStorage.setItem('ayvia_user_id', d.user_id||d.user.id);
+    $("userName").textContent=(d.user&& (d.user.display_name||d.user.email))||'Аккаунт';
+    $("userMeta").textContent='id '+ (d.user_id||'').slice(0,8);
+    $("userAva").textContent=(($("userName").textContent||'A')[0]||'A').toUpperCase();
+    showGate(false);
+    await refreshHist(); await loadBots(); await loadModels(); await loadTasks(); startTaskPoll();
+  }catch(e){showGate(true);}
+}
+function openPanel(id){closePanels(); const p=$(id); if(p) p.classList.add('on'); if(id==='tasksPanel') loadTasks();}
+function closePanels(){document.querySelectorAll('.panelx').forEach(x=>x.classList.remove('on'))}
 function grow(t){t.style.height="auto";t.style.height=Math.min(t.scrollHeight,140)+"px"}
 function ks(e){if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();send()}}
 function quick(t){$("input").value=t;send()}
@@ -220,29 +328,61 @@ let _lastPrompt="";
 async function likeAnswer(answer,btn){
   if(!answer||!_lastPrompt){return;}
   try{
-    const r=await fetch(API+"/dataset/collect",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({prompt:_lastPrompt,answer})});
+    const r=await fetch(API+"/dataset/collect",{method:"POST",headers:authH(),body:JSON.stringify({prompt:_lastPrompt,answer})});
     if(r.ok){btn.textContent="✓";btn.style.opacity=".9";btn.title="Сохранено для обучения";}
   }catch(e){}
 }
 
-/* история (localStorage) */
-function loadChats(){try{return JSON.parse(localStorage.getItem('ayvia_chats')||'[]')}catch(e){return[]}}
+/* история: сервер — источник правды, sessionStorage — кэш вкладки */
+function loadChats(){try{return JSON.parse(sessionStorage.getItem(chatKey())||'[]')}catch(e){return[]}}
+function cacheChats(chats){sessionStorage.setItem(chatKey(), JSON.stringify((chats||[]).slice(0,40)))}
 function saveChat(){if(!history.length)return;let chats=loadChats();if(!chatId)chatId='c'+Date.now();
   const first=history.find(m=>m.role==='user');const title=first?parts(first.content).text.slice(0,42):'Чат';
   const i=chats.findIndex(c=>c.id===chatId);const e={id:chatId,title:title||'Чат',messages:history,ts:Date.now()};
-  if(i>=0)chats[i]=e;else chats.unshift(e);chats=chats.slice(0,40);
-  localStorage.setItem('ayvia_chats',JSON.stringify(chats));renderHist()}
+  if(i>=0)chats[i]=e;else chats.unshift(e); cacheChats(chats); renderHist()}
+async function refreshHist(){
+  if(!token()||!userId()){renderHist();return;}
+  try{
+    const q=currentBotId?('?bot_id='+encodeURIComponent(currentBotId)):'?bot_id=';
+    const r=await fetch(API+'/chats/'+encodeURIComponent(userId())+q,{headers:authH()});
+    if(!r.ok){renderHist();return;}
+    const d=await r.json();
+    const chats=(d.sessions||[]).map(s=>({id:s.id,title:s.title||'Чат',messages:[],ts:(s.updated_at||0)*1000}));
+    cacheChats(chats); renderHist();
+  }catch(e){renderHist();}
+}
 function renderHist(){const h=$("histList");const chats=loadChats();
   h.innerHTML=chats.length?chats.map(c=>'<div class="hi'+(c.id===chatId?' on':'')+'" onclick="openChat(\''+c.id+'\')">'+esc(c.title)+'</div>').join(''):'<div class="he">Пока нет чатов</div>'}
-function openChat(id){const c=loadChats().find(x=>x.id===id);if(!c)return;chatId=id;history=c.messages.slice();
-  $("messages").innerHTML="";showChat();history.forEach(m=>{const p=parts(m.content);bubble(m.role==='user'?'me':'ai',p.text,p.img)});renderHist()}
-function newChat(){saveChat();history=[];chatId=null;$("messages").innerHTML="";$("messages").style.display="none";$("dash").style.display="block";$("input").value="";renderHist()}
+async function openChat(id){
+  chatId=id; history=[]; $("messages").innerHTML=""; showChat();
+  try{
+    const r=await fetch(API+'/chats/'+encodeURIComponent(userId())+'/'+encodeURIComponent(id),{headers:authH()});
+    if(r.ok){
+      const d=await r.json();
+      history=(d.messages||[]).map(m=>({role:m.role, content:m.content}));
+      history.forEach(m=>{const p=parts(m.content); const extra=m.extra||{}; const img=p.img|| (extra.image_b64?('data:'+(extra.mime||'image/png')+';base64,'+extra.image_b64):null); bubble(m.role==='user'?'me':'ai', p.text|| (typeof m.content==='string'?m.content:''), img);});
+    }
+  }catch(e){}
+  renderHist();
+}
+async function ensureSession(){
+  if(chatId && !String(chatId).startsWith('c')) return chatId;
+  try{
+    const r=await fetch(API+'/chats',{method:'POST',headers:authH(),body:JSON.stringify({bot_id:currentBotId, title:'Чат'})});
+    const d=await r.json();
+    if(r.ok && d.session){chatId=d.session.id; return chatId;}
+  }catch(e){}
+  if(!chatId) chatId='c'+Date.now();
+  return chatId;
+}
+function newChat(){history=[];chatId=null;$("messages").innerHTML="";$("messages").style.display="none";$("dash").style.display="block";$("input").value="";refreshHist()}
 function toggleHist(){$("histHead").classList.toggle('closed');$("histList").classList.toggle('closed')}
 
 const TYP='<span class="typing"><span></span><span></span><span></span></span>';
 function noServer(){return false;}
 
-async function fetchT(url, opts, ms){const ac=new AbortController();const id=setTimeout(()=>ac.abort(),ms||150000);try{return await fetch(url,{...opts,signal:ac.signal});}finally{clearTimeout(id);}}
+async function fetchT(url, opts, ms){const ac=new AbortController();const id=setTimeout(()=>ac.abort(),ms||620000);try{return await fetch(url,{...opts,signal:ac.signal});}finally{clearTimeout(id);}}
+function payloadBase(){return {session_id:chatId, bot_id:currentBotId, photo_model_id:currentModelId, background:true}}
 async function send(){const inp=$("input");const text=inp.value.trim();if(!text&&!pendingImg)return;
   if(text)_lastPrompt=text;
   const img=pendingImg;bubble("me",text,img);inp.value="";grow(inp);cp();
@@ -256,7 +396,7 @@ async function send(){const inp=$("input");const text=inp.value.trim();if(!text&
   // фото + команда изменить → редактирование фото
   if(img && /(измен|помен|замен|добав|убер|перекрас|сделай (светл|тёмн|темн|больш|меньш)|фон|edit|удали)/i.test(text)){
     const b=bubble("ai","");b.innerHTML=TYP+' меняю фото…';
-    try{const r=await fetchT(API+"/edit",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({image:img,instruction:text})},150000);
+    try{await ensureSession(); const r=await fetchT(API+"/edit",{method:"POST",headers:authH(),body:JSON.stringify({image:img,instruction:text,session_id:chatId,photo_model_id:currentModelId})},620000);
       const d=await r.json();
       if(!r.ok)b.textContent="Ошибка: "+(d.detail||"не вышло изменить фото");
       else showImage(b,d);
@@ -266,7 +406,7 @@ async function send(){const inp=$("input");const text=inp.value.trim();if(!text&
   if(img){const content=[{type:"text",text:text||"Опиши это фото"},{type:"image_url",image_url:{url:img}}];
     history.push({role:"user",content});
     const b=bubble("ai","");b.innerHTML=TYP;
-    try{const r=await fetchT(API+"/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({messages:history})},150000);
+    try{await ensureSession(); const r=await fetchT(API+"/chat",{method:"POST",headers:authH(),body:JSON.stringify({messages:history,session_id:chatId,bot_id:currentBotId})},180000);
       const d=await r.json();
       if(!r.ok){history.pop();b.textContent=(d.detail&&/multimodal/i.test(d.detail))?"Эта модель пока не понимает фото. Пиши текстом — отвечу на всё. (Модель со зрением включается в админке.)":"Ошибка: "+(d.detail||"модель недоступна");}
       else{const a=d.answer||"Пустой ответ.";b.textContent=a;history.push({role:"assistant",content:a});saveChat();if(spoken){speak(a);spoken=false;}}}
@@ -276,11 +416,14 @@ async function send(){const inp=$("input");const text=inp.value.trim();if(!text&
   history.push({role:"user",content:text});
   const b=bubble("ai","");b.innerHTML=TYP;
   try{
-    const r=await fetchT(API+"/assistant",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({messages:history})},150000);
+    await ensureSession();
+    const r=await fetchT(API+"/assistant",{method:"POST",headers:authH(),body:JSON.stringify(Object.assign({messages:history}, payloadBase()))},180000);
     const d=await r.json();
+    if(d.session_id) chatId=d.session_id;
     if(!r.ok){history.pop();if(noServer())return;b.textContent="Ошибка: "+(d.detail||"сервер недоступен");return;}
     const t=d.type||"chat";
-    if(t==="chat"){const a=d.answer||"Пустой ответ.";b.textContent=a;history.push({role:"assistant",content:a});saveChat();if(spoken){speak(a);spoken=false;}}
+    if(t==="chat"){const a=d.answer||"Пустой ответ.";b.textContent=a;history.push({role:"assistant",content:a});saveChat();refreshHist();if(spoken){speak(a);spoken=false;}}
+    else if(t==="task"){b.textContent="Задача поставлена в фон: "+(d.task_id|| (d.task&&d.task.id) || "")+". Можно закрыть вкладку — результат появится в истории."; history.push({role:"assistant",content:b.textContent}); saveChat(); startTaskPoll(); loadTasks();}
     else{history.pop();
       if(t==="code")showCode(b,d);
       else if(t==="image")showImage(b,d);
@@ -298,7 +441,7 @@ async function codeTask(pre){
   bubble("me","⚙️ Задача на код:\n"+task);
   const b=bubble("ai","");b.innerHTML='<span class="typing"><span></span><span></span><span></span></span> собираю проект…';
   try{
-    const r=await fetch(API+"/code_task",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({task})});
+    const r=await fetch(API+"/code_task",{method:"POST",headers:authH(),body:JSON.stringify({task})});
     const d=await r.json();
     if(!r.ok){b.textContent="Ошибка: "+(d.detail||"не вышло собрать код");return;}
     b.innerHTML="";
@@ -324,9 +467,11 @@ async function imageGen(pre){
   bubble("me","🎨 "+desc);
   const b=bubble("ai","");b.innerHTML='<span class="typing"><span></span><span></span><span></span></span> рисую…';
   try{
-    const r=await fetch(API+"/image",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({prompt:desc})});
+    await ensureSession();
+    const r=await fetch(API+"/image",{method:"POST",headers:authH(),body:JSON.stringify({prompt:desc,background:true,session_id:chatId,photo_model_id:currentModelId,bot_id:currentBotId})});
     const d=await r.json();
     if(!r.ok){b.textContent="Ошибка: "+(d.detail||"не вышло нарисовать");return;}
+    if(d.type==="task"){b.textContent="Рисую в фоне. Результат появится здесь и в истории."; startTaskPoll(); loadTasks(); return;}
     showImage(b,d);return;
   }catch(e){b.textContent="Не удалось связаться с сервером."}
 }
@@ -339,7 +484,7 @@ async function webSearch(pre){
   bubble("me","🔍 "+query);
   const b=bubble("ai","");b.innerHTML='<span class="typing"><span></span><span></span><span></span></span> ищу в сети…';
   try{
-    const r=await fetch(API+"/search",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({query})});
+    const r=await fetch(API+"/search",{method:"POST",headers:authH(),body:JSON.stringify({query})});
     const d=await r.json();
     if(!r.ok){b.textContent="Ошибка: "+(d.detail||"поиск не удался");return;}
     b.innerHTML="";
@@ -361,7 +506,7 @@ async function slidesGen(pre){
   bubble("me","📊 Презентация: "+topic);
   const b=bubble("ai","");b.innerHTML='<span class="typing"><span></span><span></span><span></span></span> собираю слайды…';
   try{
-    const r=await fetch(API+"/slides",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({topic})});
+    const r=await fetch(API+"/slides",{method:"POST",headers:authH(),body:JSON.stringify({topic})});
     const d=await r.json();
     if(!r.ok){b.textContent="Ошибка: "+(d.detail||"не вышло");return;}
     const htmlStr=atob(d.html_b64);const blob=new Blob([htmlStr],{type:"text/html"});const bu=URL.createObjectURL(blob);
@@ -407,7 +552,7 @@ async function browseSite(url, question){
   try{
     const leftover=(question||"").replace(url,"").replace(/^https?:\/\/\S+/,"").trim();
     const q=leftover.length>4?leftover:"Кратко расскажи, о чём этот сайт и что на нём есть.";
-    const r=await fetch(API+"/read",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({url,question:q})});
+    const r=await fetch(API+"/read",{method:"POST",headers:authH(),body:JSON.stringify({url,question:q})});
     const d=await r.json();readOk=r.ok;answer=r.ok?d.answer:(d.detail||"");
   }catch(e){answer="";}
   b.innerHTML="";
@@ -438,7 +583,7 @@ function startVoice(){const SR=window.SpeechRecognition||window.webkitSpeechReco
 let _audio=null;
 async function speak(t){t=(t||"").trim();if(!t)return;
   try{
-    const r=await fetch(API+"/tts",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({text:t})});
+    const r=await fetch(API+"/tts",{method:"POST",headers:authH(),body:JSON.stringify({text:t})});
     if(r.ok){const d=await r.json();if(_audio){try{_audio.pause()}catch(e){}}
       _audio=new Audio("data:"+(d.mime||"audio/mpeg")+";base64,"+d.audio_b64);_audio.play();return;}
   }catch(e){}
@@ -451,11 +596,89 @@ async function webAsk(){const t=$("input").value.trim();
   const url=m[0];const q=t.replace(url,"").trim()||"О чём эта страница?";
   $("input").value="";grow($("input"));
   bubble("me","🌐 "+url+"\n"+q);const b=bubble("ai","");b.innerHTML=TYP;
-  try{const r=await fetch(API+"/read",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({url,question:q})});
+  try{const r=await fetch(API+"/read",{method:"POST",headers:authH(),body:JSON.stringify({url,question:q})});
     const d=await r.json();b.textContent=r.ok?d.answer:("Ошибка: "+(d.detail||""))}catch(e){b.textContent="Не удалось открыть страницу."}}
 
+async function loadBots(){
+  if(!token())return;
+  try{
+    const r=await fetch(API+'/bots',{headers:authH()}); const d=await r.json();
+    const list=$("botsList"); if(!list)return;
+    const bots=d.bots||[];
+    list.innerHTML=bots.map(b=>'<div class="pitem'+(b.bot_id===currentBotId?' on':'')+'" onclick="selectBot(\''+esc(b.bot_id)+'\')"><b>'+esc(b.name)+'</b><div class="tiny">'+esc(b.style||'')+'</div></div>').join('')||'<div class="tiny">Пока нет ботов</div>';
+  }catch(e){}
+}
+async function createBot(){
+  const name=($("botName").value||'').trim(); if(!name)return;
+  const r=await fetch(API+'/bots',{method:'POST',headers:authH(),body:JSON.stringify({name, style:$("botStyle").value, system_prompt:$("botPersona").value})});
+  const d=await r.json(); if(!r.ok){alert(d.detail||'не вышло');return;}
+  $("botName").value=''; $("botPersona").value=''; await loadBots();
+}
+async function selectBot(id){
+  currentBotId=id; $("activeBotHint").textContent='бот: '+id; closePanels(); newChat();
+  try{
+    const r=await fetch(API+'/bots/'+encodeURIComponent(userId())+'/'+encodeURIComponent(id)+'/history',{headers:authH()});
+    if(r.ok){const d=await r.json(); history=(d.history||[]).map(m=>({role:m.role,content:m.content})); $("messages").innerHTML=''; if(history.length){showChat(); history.forEach(m=>bubble(m.role==='user'?'me':'ai', typeof m.content==='string'?m.content:'', null));}}
+  }catch(e){}
+}
+function selectMainChat(){currentBotId=null; $("activeBotHint").textContent=''; closePanels(); newChat();}
+async function deleteSelectedBot(){
+  if(!currentBotId)return;
+  await fetch(API+'/bots/'+encodeURIComponent(userId())+'/'+encodeURIComponent(currentBotId),{method:'DELETE',headers:authH()});
+  currentBotId=null; await loadBots(); newChat();
+}
+async function loadModels(){
+  if(!token())return;
+  try{
+    const r=await fetch(API+'/photo-models',{headers:authH()}); const d=await r.json();
+    const list=$("modelsList"); if(!list)return;
+    list.innerHTML=(d.models||[]).map(m=>'<div class="pitem'+(m.id===currentModelId?' on':'')+'" onclick="selectModel(\''+m.id+'\',\''+esc(m.name)+'\')"><b>'+esc(m.name)+'</b><div class="tiny">seed '+m.seed+(m.refs&&m.refs.length?' · референс':'')+'</div></div>').join('')||'<div class="tiny">Пока нет моделей</div>';
+  }catch(e){}
+}
+function selectModel(id,name){currentModelId=id; $("activeModelHint").textContent='модель: '+name; closePanels();}
+async function createPhotoModel(){
+  const name=($("pmName").value||'').trim(); if(!name)return;
+  const seedRaw=($("pmSeed").value||'').trim();
+  const body={name, appearance:$("pmAppearance").value, description:$("pmDesc").value};
+  if(seedRaw) body.seed=parseInt(seedRaw,10);
+  const r=await fetch(API+'/photo-models',{method:'POST',headers:authH(),body:JSON.stringify(body)});
+  const d=await r.json(); if(!r.ok){alert(d.detail||'не вышло');return;}
+  const f=$("pmRef").files[0];
+  if(f && d.model){
+    const b64=await new Promise(res=>{const rd=new FileReader(); rd.onload=()=>res(rd.result); rd.readAsDataURL(f);});
+    await fetch(API+'/photo-models/'+encodeURIComponent(userId())+'/'+d.model.id+'/refs',{method:'POST',headers:authH(),body:JSON.stringify({image_b64:b64})});
+  }
+  $("pmName").value=''; $("pmAppearance").value=''; $("pmDesc").value=''; $("pmSeed").value=''; $("pmRef").value=''; await loadModels();
+}
+async function loadTasks(){
+  if(!token()||!userId())return;
+  try{
+    const r=await fetch(API+'/tasks/'+encodeURIComponent(userId()),{headers:authH()}); const d=await r.json();
+    const list=$("tasksList"); if(!list)return;
+    const tasks=d.tasks||[];
+    list.innerHTML=tasks.map(t=>'<div class="pitem"><b>'+esc(t.kind)+'</b><span class="taskchip">'+esc(t.status)+'</span><div class="tiny">'+esc((t.payload&& (t.payload.prompt||t.payload.query||t.payload.topic))||t.id)+'</div>'+(t.error?'<div class="tiny">'+esc(t.error)+'</div>':'')+'</div>').join('')||'<div class="tiny">Задач нет</div>';
+    const done=tasks.find(t=>t.status==='done' && t.session_id && t.session_id===chatId);
+    if(done && done.result && done.result.image_b64){ /* история подтянется при открытии чата */ }
+  }catch(e){}
+}
+function startTaskPoll(){
+  if(taskTimer) return;
+  taskTimer=setInterval(async()=>{
+    if(document.hidden) return;
+    await loadTasks();
+    try{
+      const r=await fetch(API+'/tasks/'+encodeURIComponent(userId()),{headers:authH()});
+      const d=await r.json();
+      const active=(d.tasks||[]).some(t=>t.status==='queued'||t.status==='running');
+      const justDone=(d.tasks||[]).find(t=>t.status==='done' && t.finished_at && (Date.now()/1000 - t.finished_at)<8);
+      if(justDone && justDone.session_id){ await openChat(justDone.session_id); }
+      if(!active){clearInterval(taskTimer); taskTimer=null;}
+    }catch(e){}
+  }, 2500);
+}
+
 document.addEventListener('keydown',e=>{if(e.ctrlKey&&e.altKey&&e.shiftKey&&(e.key==='Tab'||e.code==='Tab'||(e.key||'').toLowerCase()==='a')){e.preventDefault();location.href='admin.html';}});
-renderHist();
+if(token()) afterAuth(); else {showGate(true); renderHist();}
 </script>
 <!-- Автономный агент «Экран ИИ» — отдельный виджет -->
 <script src="/agent_widget.js"></script>

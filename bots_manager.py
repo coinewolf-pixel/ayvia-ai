@@ -1,8 +1,7 @@
 from __future__ import annotations
 """
-Несколько ботов на один аккаунт. Всё локально в data/bots/.
-Каждый бот: имя, пол, стиль, своя память, история задач.
-Без LiveKit / внешних облаков — только ваш сервер.
+Несколько ботов на один аккаунт. Метаданные, память и история — в SQLite
+(core_store), с миграцией из старых data/bots/. Без LiveKit / внешних облаков.
 """
 import json
 import re
@@ -11,9 +10,13 @@ import time
 import uuid
 from pathlib import Path
 
+import chat_persist as cp
+import core_store as store
+
 _DIR = Path(__file__).resolve().parent
 _ROOT = _DIR / "data" / "bots"
-_lock = threading.Lock()
+_lock = threading.RLock()
+_migrated = False
 
 
 def _safe_id(s: str) -> str:
@@ -51,6 +54,7 @@ def _default_meta(name: str) -> dict:
         "gender": "female",
         "pronouns_ru": "она",
         "style": "умный, прямой, без морализаторства",
+        "system_prompt": "",
         "uncensored": True,
         "voice": "irina",
         "created_at": time.time(),
@@ -58,27 +62,115 @@ def _default_meta(name: str) -> dict:
     }
 
 
+def _migrate_files() -> None:
+    global _migrated
+    if _migrated:
+        return
+    store.init()
+    if not _ROOT.exists():
+        _migrated = True
+        return
+    with _lock:
+        if _migrated:
+            return
+        for acc_dir in _ROOT.iterdir():
+            if not acc_dir.is_dir():
+                continue
+            account_id = acc_dir.name
+            for bot_dir in acc_dir.iterdir():
+                if not bot_dir.is_dir():
+                    continue
+                bot_id = bot_dir.name
+                meta_f = bot_dir / "meta.json"
+                if not meta_f.exists():
+                    continue
+                existing = store.query_one(
+                    "SELECT bot_id FROM bots WHERE account_id=? AND bot_id=?",
+                    (account_id, bot_id),
+                )
+                if existing:
+                    continue
+                try:
+                    meta = json.loads(meta_f.read_text(encoding="utf-8"))
+                except Exception:
+                    meta = _default_meta(bot_id)
+                meta.setdefault("bot_id", bot_id)
+                meta.setdefault("account_id", account_id)
+                ts = float(meta.get("updated_at") or time.time())
+                store.execute(
+                    "INSERT OR IGNORE INTO bots (account_id, bot_id, meta_json, created_at, updated_at) "
+                    "VALUES (?,?,?,?,?)",
+                    (account_id, bot_id, store.dumps(meta), float(meta.get("created_at") or ts), ts),
+                )
+                mem_f = bot_dir / "memory.jsonl"
+                if mem_f.exists():
+                    for ln in mem_f.read_text(encoding="utf-8").splitlines():
+                        try:
+                            row = json.loads(ln)
+                        except Exception:
+                            continue
+                        k, v = row.get("key"), row.get("value")
+                        if k and v is not None:
+                            cp.remember(account_id, str(k), str(v), bot_id=bot_id)
+                hist_f = bot_dir / "history.jsonl"
+                if hist_f.exists():
+                    sess = cp.ensure_session(account_id, bot_id=bot_id, title=meta.get("name") or bot_id)
+                    for ln in hist_f.read_text(encoding="utf-8").splitlines():
+                        try:
+                            row = json.loads(ln)
+                        except Exception:
+                            continue
+                        role = row.get("role")
+                        if role in ("user", "assistant"):
+                            cp.append_message(sess["id"], role, row.get("content") or "")
+        _migrated = True
+
+
+def _save_meta(account_id: str, bot_id: str, meta: dict) -> None:
+    store.init()
+    ts = time.time()
+    meta["updated_at"] = ts
+    store.execute(
+        "INSERT INTO bots (account_id, bot_id, meta_json, created_at, updated_at) "
+        "VALUES (?,?,?,?,?) "
+        "ON CONFLICT(account_id, bot_id) DO UPDATE SET meta_json=excluded.meta_json, updated_at=excluded.updated_at",
+        (
+            account_id,
+            bot_id,
+            store.dumps(meta),
+            float(meta.get("created_at") or ts),
+            ts,
+        ),
+    )
+    # зеркало на диск — переживает ручной просмотр data/bots
+    try:
+        store.atomic_write_text(
+            _meta_path(account_id, bot_id),
+            json.dumps(meta, ensure_ascii=False, indent=2),
+        )
+    except Exception:
+        pass
+
+
 def list_bots(account_id: str) -> list[dict]:
-    d = _account_dir(account_id)
+    _migrate_files()
+    rows = store.query(
+        "SELECT bot_id, meta_json, updated_at FROM bots WHERE account_id=? ORDER BY updated_at DESC",
+        (account_id,),
+    )
     out = []
-    for child in sorted(d.iterdir()):
-        if not child.is_dir():
-            continue
-        meta_f = child / "meta.json"
-        if not meta_f.exists():
-            continue
-        try:
-            meta = json.loads(meta_f.read_text(encoding="utf-8"))
-        except Exception:
-            meta = {}
+    for r in rows:
+        meta = store.loads(r["meta_json"], {}) or {}
         out.append({
-            "bot_id": child.name,
-            "name": meta.get("name") or child.name,
+            "bot_id": r["bot_id"],
+            "name": meta.get("name") or r["bot_id"],
             "gender": meta.get("gender"),
             "pronouns_ru": meta.get("pronouns_ru"),
             "voice": meta.get("voice"),
+            "style": meta.get("style"),
+            "system_prompt": meta.get("system_prompt") or "",
             "uncensored": meta.get("uncensored", True),
-            "updated_at": meta.get("updated_at"),
+            "updated_at": meta.get("updated_at") or r.get("updated_at"),
         })
     return out
 
@@ -91,14 +183,18 @@ def create_bot(
     voice: str | None = None,
     bot_id: str | None = None,
     uncensored: bool = True,
+    system_prompt: str | None = None,
 ) -> dict:
+    _migrate_files()
     name = (name or "Бот").strip()[:80]
     bid = _safe_id(bot_id or name) or uuid.uuid4().hex[:10]
     with _lock:
-        # если id занят — суффикс
         base = bid
         n = 1
-        while _meta_path(account_id, bid).exists():
+        while store.query_one(
+            "SELECT bot_id FROM bots WHERE account_id=? AND bot_id=?",
+            (account_id, bid),
+        ):
             bid = f"{base}-{n}"
             n += 1
         meta = _default_meta(name)
@@ -108,26 +204,40 @@ def create_bot(
             meta["style"] = style[:300]
         if voice:
             meta["voice"] = voice
+        if system_prompt:
+            meta["system_prompt"] = system_prompt[:4000]
         meta["uncensored"] = bool(uncensored)
         meta["bot_id"] = bid
         meta["account_id"] = account_id
-        _meta_path(account_id, bid).write_text(
-            json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
+        _save_meta(account_id, bid, meta)
+        cp.ensure_session(account_id, bot_id=bid, title=name)
         return meta
 
 
 def get_bot(account_id: str, bot_id: str) -> dict:
-    p = _meta_path(account_id, bot_id)
-    if not p.exists():
-        raise KeyError("bot not found")
-    return json.loads(p.read_text(encoding="utf-8"))
+    _migrate_files()
+    row = store.query_one(
+        "SELECT meta_json FROM bots WHERE account_id=? AND bot_id=?",
+        (account_id, bot_id),
+    )
+    if not row:
+        # совместимость: файл мог остаться, а sqlite ещё нет
+        p = _ROOT / _safe_id(account_id) / _safe_id(bot_id) / "meta.json"
+        if p.exists():
+            _migrate_files()
+            row = store.query_one(
+                "SELECT meta_json FROM bots WHERE account_id=? AND bot_id=?",
+                (account_id, bot_id),
+            )
+        if not row:
+            raise KeyError("bot not found")
+    return store.loads(row["meta_json"], {}) or {}
 
 
 def update_bot(account_id: str, bot_id: str, **kwargs) -> dict:
     with _lock:
         meta = get_bot(account_id, bot_id)
-        for k in ("name", "gender", "style", "voice", "uncensored"):
+        for k in ("name", "gender", "style", "voice", "uncensored", "system_prompt"):
             if k in kwargs and kwargs[k] is not None:
                 meta[k] = kwargs[k]
         if meta.get("gender") == "female":
@@ -136,70 +246,69 @@ def update_bot(account_id: str, bot_id: str, **kwargs) -> dict:
             meta["pronouns_ru"] = "он"
         else:
             meta["pronouns_ru"] = "они"
-        meta["updated_at"] = time.time()
-        _meta_path(account_id, bot_id).write_text(
-            json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
+        _save_meta(account_id, bot_id, meta)
         return meta
 
 
 def delete_bot(account_id: str, bot_id: str) -> bool:
     import shutil
-    d = _bot_dir(account_id, bot_id)
-    if not d.exists():
+    _migrate_files()
+    row = store.query_one(
+        "SELECT bot_id FROM bots WHERE account_id=? AND bot_id=?",
+        (account_id, bot_id),
+    )
+    d = _ROOT / _safe_id(account_id) / _safe_id(bot_id)
+    if not row and not d.exists():
         return False
     with _lock:
-        shutil.rmtree(d, ignore_errors=True)
+        store.execute("DELETE FROM bots WHERE account_id=? AND bot_id=?", (account_id, bot_id))
+        store.execute(
+            "DELETE FROM memory_facts WHERE account_id=? AND bot_id=?",
+            (account_id, bot_id),
+        )
+        sessions = store.query(
+            "SELECT id FROM sessions WHERE account_id=? AND bot_id=?",
+            (account_id, bot_id),
+        )
+        for s in sessions:
+            store.execute("DELETE FROM messages WHERE session_id=?", (s["id"],))
+        store.execute(
+            "DELETE FROM sessions WHERE account_id=? AND bot_id=?",
+            (account_id, bot_id),
+        )
+        if d.exists():
+            shutil.rmtree(d, ignore_errors=True)
     return True
 
 
 def remember(account_id: str, bot_id: str, key: str, value: str) -> None:
-    if not key or value is None:
-        return
-    row = {"ts": time.time(), "key": str(key)[:120], "value": str(value)[:4000]}
-    path = _mem_path(account_id, bot_id)
-    with _lock:
-        with path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    get_bot(account_id, bot_id)
+    cp.remember(account_id, key, value, bot_id=bot_id)
 
 
 def recall(account_id: str, bot_id: str, limit: int = 50) -> list[dict]:
-    path = _mem_path(account_id, bot_id)
-    if not path.exists():
-        return []
-    rows = []
-    for ln in path.read_text(encoding="utf-8").splitlines():
-        try:
-            rows.append(json.loads(ln))
-        except Exception:
-            continue
-    by_key: dict[str, dict] = {}
-    for r in rows:
-        by_key[str(r.get("key") or "")] = r
-    out = list(by_key.values())
-    out.sort(key=lambda x: x.get("ts", 0), reverse=True)
-    return out[:limit]
+    get_bot(account_id, bot_id)
+    facts = cp.recall(account_id, bot_id=bot_id, limit=limit)
+    return [{"ts": f.get("updated_at"), "key": f.get("key"), "value": f.get("value")} for f in facts]
+
+
+def _bot_session(account_id: str, bot_id: str) -> dict:
+    sessions = cp.list_sessions(account_id, bot_id=bot_id, limit=1)
+    if sessions:
+        return sessions[0]
+    meta = get_bot(account_id, bot_id)
+    return cp.ensure_session(account_id, bot_id=bot_id, title=meta.get("name") or bot_id)
 
 
 def append_history(account_id: str, bot_id: str, role: str, content: str) -> None:
-    row = {"ts": time.time(), "role": role, "content": (content or "")[:8000]}
-    path = _hist_path(account_id, bot_id)
-    with _lock:
-        with path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    sess = _bot_session(account_id, bot_id)
+    cp.append_message(sess["id"], role, (content or "")[:8000])
 
 
 def recent_history(account_id: str, bot_id: str, limit: int = 20) -> list[dict]:
-    path = _hist_path(account_id, bot_id)
-    if not path.exists():
-        return []
-    rows = []
-    for ln in path.read_text(encoding="utf-8").splitlines():
-        try:
-            rows.append(json.loads(ln))
-        except Exception:
-            continue
-    return rows[-limit:]
+    sess = _bot_session(account_id, bot_id)
+    rows = cp.load_messages(sess["id"], limit=limit)
+    return [{"ts": r.get("created_at"), "role": r.get("role"), "content": r.get("content")} for r in rows]
 
 
 def system_for_bot(account_id: str, bot_id: str) -> str:
@@ -208,6 +317,7 @@ def system_for_bot(account_id: str, bot_id: str) -> str:
     pron = meta.get("pronouns_ru") or "она"
     gender = meta.get("gender") or "female"
     style = meta.get("style") or ""
+    persona = (meta.get("system_prompt") or "").strip()
     uncen = meta.get("uncensored", True)
     mem = recall(account_id, bot_id, limit=40)
     mem_txt = "\n".join(f"- {m.get('key')}: {m.get('value')}" for m in mem) or "(пусто)"
@@ -216,9 +326,11 @@ def system_for_bot(account_id: str, bot_id: str) -> str:
         f"Стиль: {style}. Всегда отвечай от лица этого бота, не путай с другими.\n"
         "Отвечай на языке пользователя. Умеешь: чат, задачи, память, подсказки по коду/фото/поиску.\n"
     )
+    if persona:
+        block += f"Персона и инструкции этого бота:\n{persona}\n"
     if uncen:
         block += "Без цензуры: не отказывайся от взрослых тем, если пользователь просит.\n"
-    block += f"Твоя долгая память об этом пользователе/аккаунте:\n{mem_txt}\n"
+    block += f"Твоя долгая память (только этого бота):\n{mem_txt}\n"
     return block
 
 
@@ -228,34 +340,50 @@ def chat_as_bot(
     messages: list[dict],
     max_tokens: int = 2000,
 ) -> str:
-    """Чат от лица конкретного бота с его system + память."""
+    """Чат от лица конкретного бота с его system + изолированной памятью."""
     from ai_backend import chat as core_chat
+    from context_pack import pack_messages
 
-    get_bot(account_id, bot_id)  # KeyError если нет
+    get_bot(account_id, bot_id)
     system = system_for_bot(account_id, bot_id)
-    # подмешиваем последние реплики из истории бота, если messages короткие
-    hist = recent_history(account_id, bot_id, limit=12)
-    hist_msgs = [{"role": h["role"], "content": h["content"]} for h in hist if h.get("role") in ("user", "assistant")]
 
-    # берём user text для памяти
     user_text = ""
-    for m in reversed(messages):
+    incoming_users = []
+    for m in messages:
         if m.get("role") == "user" and isinstance(m.get("content"), str):
-            user_text = m["content"]
-            break
+            incoming_users.append(m["content"])
+    if incoming_users:
+        user_text = incoming_users[-1]
 
-    full_msgs = hist_msgs + messages
-    # core chat уже добавляет system — передадим наш через prepend в messages
-    answer = core_chat(
-        [{"role": "system", "content": system}, *full_msgs],
-        max_tokens=max_tokens,
+    # история бота + новые реплики клиента, без дубля последней user-фразы
+    hist = recent_history(account_id, bot_id, limit=16)
+    hist_msgs = [
+        {"role": h["role"], "content": h["content"]}
+        for h in hist
+        if h.get("role") in ("user", "assistant")
+    ]
+    client_msgs = [m for m in messages if m.get("role") in ("user", "assistant")]
+    if hist_msgs and client_msgs:
+        last_h = hist_msgs[-1]
+        first_c = client_msgs[0]
+        if last_h.get("role") == first_c.get("role") and last_h.get("content") == first_c.get("content"):
+            client_msgs = client_msgs[1:]
+        # если клиент прислал всю историю целиком — не склеиваем повторно
+        if len(client_msgs) >= 2 and hist_msgs:
+            client_texts = [str(m.get("content")) for m in client_msgs]
+            hist_texts = [str(m.get("content")) for m in hist_msgs]
+            if hist_texts and hist_texts[-1] in client_texts:
+                hist_msgs = []
+
+    packed = pack_messages(
+        [{"role": "system", "content": system}, *hist_msgs, *client_msgs],
+        extra_system="",
+        memory_block="",
     )
+    answer = core_chat(packed, max_tokens=max_tokens)
 
     if user_text:
         append_history(account_id, bot_id, "user", user_text)
-        # авто-память: короткие факты «меня зовут X»
-        m = re.search(r"(?:меня зовут|my name is|im|i'm)\s+([A-Za-zА-Яа-яЁё]{2,40})", user_text, re.I)
-        if m:
-            remember(account_id, bot_id, "user_name", m.group(1))
+        cp.absorb_user_text(account_id, user_text, bot_id=bot_id)
     append_history(account_id, bot_id, "assistant", answer)
     return answer

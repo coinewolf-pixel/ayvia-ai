@@ -1,83 +1,107 @@
 from __future__ import annotations
-"""API мультиботов. Локально, без LiveKit."""
-from fastapi import APIRouter, HTTPException
+"""API мультиботов. Каждый запрос скоупится authenticated user_id."""
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 import bots_manager as bm
+from auth_api import current_user, scoped_user_id
 
 router = APIRouter(prefix="/bots", tags=["bots"])
 
 
 class CreateBotIn(BaseModel):
-    account_id: str = Field(..., min_length=1, max_length=64)
+    account_id: str | None = None
+    user_id: str | None = None
     name: str = Field(..., min_length=1, max_length=80)
     gender: str = "female"
     style: str | None = None
     voice: str | None = None
     bot_id: str | None = None
     uncensored: bool = True
+    system_prompt: str | None = None
 
 
 class UpdateBotIn(BaseModel):
-    account_id: str
+    account_id: str | None = None
+    user_id: str | None = None
     name: str | None = None
     gender: str | None = None
     style: str | None = None
     voice: str | None = None
     uncensored: bool | None = None
+    system_prompt: str | None = None
 
 
 class MemoryIn(BaseModel):
-    account_id: str
+    account_id: str | None = None
+    user_id: str | None = None
     key: str
     value: str
 
 
 class BotChatIn(BaseModel):
-    account_id: str
+    account_id: str | None = None
+    user_id: str | None = None
     messages: list[dict]
 
 
+def _uid(user: dict, *claimed: str | None) -> str:
+    for c in claimed:
+        scoped_user_id(user, c)
+    return user["id"]
+
+
+@router.get("")
+def list_my_bots(user: dict = Depends(current_user)):
+    return {"user_id": user["id"], "account_id": user["id"], "bots": bm.list_bots(user["id"])}
+
+
 @router.get("/{account_id}")
-def list_bots(account_id: str):
-    return {"account_id": account_id, "bots": bm.list_bots(account_id)}
+def list_bots(account_id: str, user: dict = Depends(current_user)):
+    uid = _uid(user, account_id)
+    return {"user_id": uid, "account_id": uid, "bots": bm.list_bots(uid)}
 
 
 @router.post("")
-def create_bot(body: CreateBotIn):
+def create_bot(body: CreateBotIn, user: dict = Depends(current_user)):
+    uid = _uid(user, body.account_id, body.user_id)
     meta = bm.create_bot(
-        account_id=body.account_id,
+        account_id=uid,
         name=body.name,
         gender=body.gender,
         style=body.style,
         voice=body.voice,
         bot_id=body.bot_id,
         uncensored=body.uncensored,
+        system_prompt=body.system_prompt,
     )
     return {"ok": True, "bot": meta}
 
 
 @router.get("/{account_id}/{bot_id}")
-def get_bot(account_id: str, bot_id: str):
+def get_bot(account_id: str, bot_id: str, user: dict = Depends(current_user)):
+    uid = _uid(user, account_id)
     try:
-        return bm.get_bot(account_id, bot_id)
+        return bm.get_bot(uid, bot_id)
     except KeyError:
         raise HTTPException(404, "бот не найден")
 
 
 @router.patch("/{account_id}/{bot_id}")
-def update_bot(account_id: str, bot_id: str, body: UpdateBotIn):
+def update_bot(account_id: str, bot_id: str, body: UpdateBotIn, user: dict = Depends(current_user)):
+    uid = _uid(user, account_id, body.account_id, body.user_id)
     try:
         return {
             "ok": True,
             "bot": bm.update_bot(
-                account_id,
+                uid,
                 bot_id,
                 name=body.name,
                 gender=body.gender,
                 style=body.style,
                 voice=body.voice,
                 uncensored=body.uncensored,
+                system_prompt=body.system_prompt,
             ),
         }
     except KeyError:
@@ -85,44 +109,57 @@ def update_bot(account_id: str, bot_id: str, body: UpdateBotIn):
 
 
 @router.delete("/{account_id}/{bot_id}")
-def delete_bot(account_id: str, bot_id: str):
-    ok = bm.delete_bot(account_id, bot_id)
+def delete_bot(account_id: str, bot_id: str, user: dict = Depends(current_user)):
+    uid = _uid(user, account_id)
+    ok = bm.delete_bot(uid, bot_id)
     if not ok:
         raise HTTPException(404, "бот не найден")
     return {"ok": True}
 
 
 @router.post("/{account_id}/{bot_id}/memory")
-def add_memory(account_id: str, bot_id: str, body: MemoryIn):
+def add_memory(account_id: str, bot_id: str, body: MemoryIn, user: dict = Depends(current_user)):
+    uid = _uid(user, account_id, body.account_id, body.user_id)
     try:
-        bm.get_bot(account_id, bot_id)
+        bm.get_bot(uid, bot_id)
     except KeyError:
         raise HTTPException(404, "бот не найден")
-    bm.remember(account_id, bot_id, body.key, body.value)
+    bm.remember(uid, bot_id, body.key, body.value)
     return {"ok": True}
 
 
 @router.get("/{account_id}/{bot_id}/memory")
-def get_memory(account_id: str, bot_id: str):
+def get_memory(account_id: str, bot_id: str, user: dict = Depends(current_user)):
+    uid = _uid(user, account_id)
     try:
-        bm.get_bot(account_id, bot_id)
+        bm.get_bot(uid, bot_id)
     except KeyError:
         raise HTTPException(404, "бот не найден")
-    return {"memory": bm.recall(account_id, bot_id)}
+    return {"memory": bm.recall(uid, bot_id)}
+
+
+@router.get("/{account_id}/{bot_id}/history")
+def get_history(account_id: str, bot_id: str, limit: int = 80, user: dict = Depends(current_user)):
+    uid = _uid(user, account_id)
+    try:
+        bm.get_bot(uid, bot_id)
+    except KeyError:
+        raise HTTPException(404, "бот не найден")
+    return {"history": bm.recent_history(uid, bot_id, limit=limit)}
 
 
 @router.post("/{account_id}/{bot_id}/chat")
-def bot_chat(account_id: str, bot_id: str, body: BotChatIn):
+def bot_chat(account_id: str, bot_id: str, body: BotChatIn, user: dict = Depends(current_user)):
+    uid = _uid(user, account_id, body.account_id, body.user_id)
     try:
-        answer = bm.chat_as_bot(account_id, bot_id, body.messages)
+        answer = bm.chat_as_bot(uid, bot_id, body.messages)
     except KeyError:
         raise HTTPException(404, "бот не найден")
     except Exception as e:
         raise HTTPException(502, f"ошибка модели: {e}")
-    # локальный TTS опционально не вызываем здесь — клиент бьёт /tts
     try:
-        meta = bm.get_bot(account_id, bot_id)
+        meta = bm.get_bot(uid, bot_id)
         voice = meta.get("voice") or "irina"
     except Exception:
         voice = "irina"
-    return {"type": "chat", "answer": answer, "bot_id": bot_id, "voice": voice}
+    return {"type": "chat", "answer": answer, "bot_id": bot_id, "voice": voice, "user_id": uid}
