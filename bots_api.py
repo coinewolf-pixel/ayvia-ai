@@ -1,6 +1,7 @@
 from __future__ import annotations
 """API мультиботов. Каждый запрос скоупится authenticated user_id."""
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 import bots_manager as bm
@@ -43,6 +44,12 @@ class BotChatIn(BaseModel):
     account_id: str | None = None
     user_id: str | None = None
     messages: list[dict]
+
+
+class AvatarIn(BaseModel):
+    account_id: str | None = None
+    user_id: str | None = None
+    image_b64: str
 
 
 def _uid(user: dict, *claimed: str | None) -> str:
@@ -106,6 +113,40 @@ def update_bot(account_id: str, bot_id: str, body: UpdateBotIn, user: dict = Dep
         }
     except KeyError:
         raise HTTPException(404, "бот не найден")
+
+
+@router.post("/{account_id}/{bot_id}/avatar")
+def upload_avatar(account_id: str, bot_id: str, body: AvatarIn, user: dict = Depends(current_user)):
+    uid = _uid(user, account_id, body.account_id, body.user_id)
+    try:
+        return bm.set_avatar(uid, bot_id, body.image_b64)
+    except KeyError:
+        raise HTTPException(404, "бот не найден")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.get("/{account_id}/{bot_id}/avatar")
+def get_avatar(account_id: str, bot_id: str, user: dict = Depends(current_user)):
+    uid = _uid(user, account_id)
+    try:
+        av = bm.get_avatar(uid, bot_id)
+    except KeyError:
+        raise HTTPException(404, "фото бота не найдено")
+    return FileResponse(av["path"], media_type=av.get("mime") or "image/png")
+
+
+@router.delete("/{account_id}/{bot_id}/avatar")
+def delete_avatar(account_id: str, bot_id: str, user: dict = Depends(current_user)):
+    uid = _uid(user, account_id)
+    try:
+        bm.delete_avatar(uid, bot_id)
+    except KeyError as e:
+        msg = str(e)
+        if "avatar" in msg:
+            raise HTTPException(404, "фото бота не найдено")
+        raise HTTPException(404, "бот не найден")
+    return {"ok": True}
 
 
 @router.delete("/{account_id}/{bot_id}")

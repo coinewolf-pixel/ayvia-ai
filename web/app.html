@@ -89,6 +89,7 @@
       <button class="iconbtn mob-only" id="openSideBtn" type="button" aria-label="Меню">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
       </button>
+      <div class="chat-ava hidden" id="chatAva" data-testid="chat-avatar"></div>
       <div class="who">
         <h1 id="chatTitle">Основной чат</h1>
         <p id="chatSub">AYVIA AI · ответы, фото, поиск и код</p>
@@ -190,6 +191,14 @@
     <input id="botName" data-testid="bot-name" placeholder="имя бота">
     <textarea id="botPersona" data-testid="bot-persona" rows="3" placeholder="системный промпт / персона" style="margin-top:6px"></textarea>
     <input id="botStyle" data-testid="bot-style" placeholder="стиль" style="margin-top:6px">
+    <div class="avatar-edit">
+      <div class="bot-ava lg" id="botAvatarPreview" data-testid="bot-avatar-preview">Ф</div>
+      <div class="avatar-edit-fields">
+        <label class="tiny" for="botAvatarFile">Фото агента</label>
+        <input id="botAvatarFile" data-testid="bot-avatar-file" type="file" accept="image/*">
+        <button class="ghost" id="botAvatarClearBtn" data-testid="bot-avatar-clear" type="button">Удалить фото</button>
+      </div>
+    </div>
     <div class="row">
       <button class="ghost" id="botCancelBtn" type="button">Отмена</button>
       <button class="primary" id="botSaveBtn" data-testid="bot-save" type="button">Сохранить</button>

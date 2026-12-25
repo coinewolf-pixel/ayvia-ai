@@ -24,6 +24,8 @@
   let tasks = [];
   let taskTab = "queue";
   let editingBotId = null;
+  let pendingBotAvatar = null;
+  let clearBotAvatar = false;
   let editingModelId = null;
   let taskTimer = null;
   let healthTimer = null;
@@ -206,16 +208,43 @@
     });
     return { text, img };
   }
+  function botInitial(bot) {
+    return ((bot && bot.name) || "?").slice(0, 1).toUpperCase();
+  }
+  function avatarPath(botId) {
+    return "/bots/" + encodeURIComponent(userId()) + "/" + encodeURIComponent(botId) + "/avatar";
+  }
+  function dropAvatarCache(botId) {
+    const prefix = avatarPath(botId);
+    [...blobCache.keys()].forEach((k) => {
+      if (k === prefix || k.startsWith(prefix + "?")) {
+        URL.revokeObjectURL(blobCache.get(k));
+        blobCache.delete(k);
+      }
+    });
+  }
+  async function paintAvatar(el, bot) {
+    if (!el) return;
+    el.textContent = botInitial(bot);
+    if (!bot || !bot.has_avatar) return;
+    const url = await blobUrl(avatarPath(bot.bot_id) + "?v=" + encodeURIComponent(bot.updated_at || "1"));
+    if (url) el.innerHTML = '<img src="' + url + '" alt="">';
+  }
   function setHeader() {
+    const av = $("chatAva");
     if (currentBot) {
       $("chatTitle").textContent = currentBot.name || "Бот";
       $("chatSub").textContent = currentBot.style || currentBot.system_prompt || "Кастомный бот с памятью";
       $("input").placeholder = "Сообщение " + (currentBot.name || "боту") + "…";
+      av.classList.remove("hidden");
+      paintAvatar(av, currentBot);
     } else {
       const chat = chats.find((c) => c.id === chatId);
       $("chatTitle").textContent = (chat && chat.title) || "Основной чат";
       $("chatSub").textContent = "AYVIA AI · ответы, фото, поиск и код";
       $("input").placeholder = "Сообщение AYVIA AI…";
+      av.classList.add("hidden");
+      av.innerHTML = "";
     }
     $("memorySub").textContent = currentBot
       ? ("Факты бота «" + currentBot.name + "».")
@@ -267,7 +296,9 @@
     m.className = "msg " + (role === "me" ? "me" : "ai");
     const av = document.createElement("div");
     av.className = "av";
-    av.textContent = role === "me" ? "Я" : "AI";
+    if (role === "me") av.textContent = "Я";
+    else if (currentBot) paintAvatar(av, currentBot);
+    else av.textContent = "AI";
     const body = document.createElement("div");
     const bub = document.createElement("div");
     bub.className = "bubble";
@@ -702,13 +733,14 @@
     if (!bots.length) { box.innerHTML = '<div class="empty">Пока нет ботов</div>'; return; }
     box.innerHTML = bots.map((b) => (
       '<div class="item' + (b.bot_id === currentBotId ? " on" : "") + '" data-bot="' + esc(b.bot_id) + '">' +
-      '<span class="dot' + (b.bot_id === currentBotId ? " on" : "") + '"></span>' +
+      '<span class="bot-ava" data-bot-ava="' + esc(b.bot_id) + '">' + esc(botInitial(b)) + "</span>" +
       '<span class="txt"><b>' + esc(b.name) + "</b><small>" + esc(b.style || "кастомный бот") + "</small></span>" +
       '<span class="acts">' +
       '<button class="mini" type="button" data-edit-bot="' + esc(b.bot_id) + '" title="Изменить"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 20h9M16.5 3.5a2 2 0 0 1 3 3L7 19l-4 1 1-4z"/></svg></button>' +
       '<button class="mini" type="button" data-del-bot="' + esc(b.bot_id) + '" title="Удалить"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 7h16M9 7V5h6v2M8 7l1 12h6l1-12"/></svg></button>' +
       "</span></div>"
     )).join("");
+    bots.forEach((b) => paintAvatar(box.querySelector('[data-bot-ava="' + b.bot_id + '"]'), b));
   }
   async function loadBots() {
     if (!token()) return;
@@ -723,10 +755,14 @@
   }
   function openBotModal(bot) {
     editingBotId = bot ? bot.bot_id : null;
+    pendingBotAvatar = null;
+    clearBotAvatar = false;
     $("botModalTitle").textContent = bot ? "Изменить бота" : "Новый бот";
     $("botName").value = bot ? (bot.name || "") : "";
     $("botPersona").value = bot ? (bot.system_prompt || "") : "";
     $("botStyle").value = bot ? (bot.style || "") : "";
+    $("botAvatarFile").value = "";
+    paintAvatar($("botAvatarPreview"), bot || { name: $("botName").value || "Ф" });
     $("botModal").classList.add("on");
     $("botName").focus();
   }
@@ -743,9 +779,24 @@
       ({ r, data } = await api("/bots", { method: "POST", headers: authH(), body: JSON.stringify(body) }));
     }
     if (!r.ok) { toast((data && data.detail) || "не удалось сохранить бота"); return; }
+    const id = editingBotId || (data.bot && data.bot.bot_id);
+    if (id && pendingBotAvatar) {
+      const up = await api("/bots/" + encodeURIComponent(userId()) + "/" + encodeURIComponent(id) + "/avatar", {
+        method: "POST", headers: authH(), body: JSON.stringify({ image_b64: pendingBotAvatar }),
+      });
+      if (!up.r.ok) { toast((up.data && up.data.detail) || "фото бота не сохранилось"); return; }
+      dropAvatarCache(id);
+    } else if (id && clearBotAvatar) {
+      const del = await api("/bots/" + encodeURIComponent(userId()) + "/" + encodeURIComponent(id) + "/avatar", {
+        method: "DELETE", headers: authH(),
+      });
+      if (!del.r.ok && del.r.status !== 404) { toast((del.data && del.data.detail) || "фото бота не удалилось"); return; }
+      dropAvatarCache(id);
+    }
+    pendingBotAvatar = null;
+    clearBotAvatar = false;
     $("botModal").classList.remove("on");
     await loadBots();
-    const id = editingBotId || (data.bot && data.bot.bot_id);
     if (id) await selectBot(id);
   }
   async function selectBot(id) {
@@ -1020,6 +1071,28 @@
     $("newBotBtn").onclick = () => openBotModal(null);
     $("botCancelBtn").onclick = () => $("botModal").classList.remove("on");
     $("botSaveBtn").onclick = saveBot;
+    $("botAvatarFile").onchange = (e) => {
+      const f = e.target.files[0];
+      if (!f) return;
+      const rd = new FileReader();
+      rd.onload = () => {
+        pendingBotAvatar = rd.result;
+        clearBotAvatar = false;
+        $("botAvatarPreview").innerHTML = '<img src="' + pendingBotAvatar + '" alt="">';
+      };
+      rd.readAsDataURL(f);
+    };
+    $("botAvatarClearBtn").onclick = () => {
+      pendingBotAvatar = null;
+      clearBotAvatar = true;
+      $("botAvatarFile").value = "";
+      $("botAvatarPreview").textContent = botInitial({ name: $("botName").value || "Ф" });
+    };
+    $("botName").oninput = () => {
+      if (!pendingBotAvatar && ($("botAvatarPreview").querySelector("img") == null)) {
+        $("botAvatarPreview").textContent = botInitial({ name: $("botName").value || "Ф" });
+      }
+    };
     $("newModelBtn").onclick = () => openModelModal(null);
     $("newModelSideBtn").onclick = () => openModelModal(null);
     $("modelCancelBtn").onclick = () => $("modelModal").classList.remove("on");

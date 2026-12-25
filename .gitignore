@@ -16,6 +16,7 @@ data/*.db-shm
 data/bots/
 data/photo_models/
 data/media/
+data/bot_avatars/
 ComfyUI/
 models/
 *.safetensors

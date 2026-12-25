@@ -16,6 +16,7 @@ def iso_env(tmp_path, monkeypatch):
     monkeypatch.setenv("AYVIA_CORE_DB", str(db))
     monkeypatch.setenv("AYVIA_PHOTO_MODELS_DIR", str(tmp_path / "photo_models"))
     monkeypatch.setenv("AYVIA_MEDIA_DIR", str(tmp_path / "media"))
+    monkeypatch.setenv("AYVIA_BOT_AVATARS_DIR", str(tmp_path / "bot_avatars"))
     monkeypatch.setenv("SD_NODE_URL", "http://127.0.0.1:7860")
     import core_store as store
     store.configure(db)
