@@ -1,0 +1,15 @@
+[Unit]
+Description=AYVIA Hugging Face model auto-sync (GGUF -> Ollama, SDXL/LoRA -> sd-node)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ayvia
+Group=ayvia
+WorkingDirectory=/home/ayvia/ayvia-ai
+Environment=PATH=/home/ayvia/ayvia-ai/venv/bin:/usr/local/bin:/usr/bin:/bin
+Environment=HF_AUTO_RESTART=1
+EnvironmentFile=-/home/ayvia/ayvia-ai/.env
+ExecStart=/home/ayvia/ayvia-ai/venv/bin/python /home/ayvia/ayvia-ai/hf_model_sync.py
+Nice=10

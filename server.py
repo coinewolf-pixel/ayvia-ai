@@ -86,6 +86,8 @@ app.include_router(vision_router)
 from bots_api import router as bots_router, api_router as bots_api_router  # noqa: E402
 app.include_router(bots_router)
 app.include_router(bots_api_router)
+from hf_sync_api import router as hf_sync_router  # noqa: E402
+app.include_router(hf_sync_router)
 from core_api import mount_core  # noqa: E402
 mount_core(app)
 from auth_api import current_user, scoped_user_id  # noqa: E402
@@ -112,6 +114,7 @@ def root():
             "/agent/browse", "/agent/auto-run", "/agent/auto-status", "/agent/screen",
             "/train/status", "/train/start", "/train/collect/text", "/train/collect/image",
             "/train/collect/video", "/train/collect/voice", "/vision/describe", "/vision/video",
+            "/api/hf-sync/status", "/api/hf-sync/run",
         ],
     }
 

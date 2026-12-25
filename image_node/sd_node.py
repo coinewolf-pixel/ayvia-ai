@@ -2,7 +2,8 @@ from __future__ import annotations
 """
 AYVIA SDXL Image Node (:7860).
 CUDA (float16) when a GPU is present, otherwise CPU (bfloat16).
-Model: SG161222/RealVisXL_V4.0_Lightning.
+Default model: SG161222/RealVisXL_V4.0_Lightning.
+Optional trained HF checkpoint / LoRA via env or active_image_model.json.
 Endpoints: GET /health, GET /status, POST /generate, POST /edit (img2img).
 """
 import base64
@@ -17,20 +18,35 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-import torch
-from PIL import Image
-from diffusers import (
-    DPMSolverMultistepScheduler,
-    StableDiffusionXLImg2ImgPipeline,
-    StableDiffusionXLPipeline,
-)
+try:
+    import torch
+    from PIL import Image
+    from diffusers import (
+        DPMSolverMultistepScheduler,
+        StableDiffusionXLImg2ImgPipeline,
+        StableDiffusionXLPipeline,
+    )
+    _RUNTIME_OK = True
+except Exception:  # tests import helpers without the SDXL runtime
+    torch = None  # type: ignore[assignment]
+    Image = None  # type: ignore[assignment]
+    DPMSolverMultistepScheduler = None  # type: ignore[assignment]
+    StableDiffusionXLImg2ImgPipeline = None  # type: ignore[assignment]
+    StableDiffusionXLPipeline = None  # type: ignore[assignment]
+    _RUNTIME_OK = False
 
-BASE_DIR = Path("/home/n-ayvia/ayvia_image_node")
+BASE_DIR = Path(os.getenv("SD_NODE_BASE_DIR") or "/home/n-ayvia/ayvia_image_node")
 CACHE_DIR = BASE_DIR / "models_sdxl"
 MODEL_ID = "SG161222/RealVisXL_V4.0_Lightning"
+DEFAULT_LORA_SCALE = 0.8
 
-DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
-DTYPE = torch.float16 if DEVICE == "cuda" else torch.bfloat16
+if _RUNTIME_OK:
+    DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
+    DTYPE = torch.float16 if DEVICE == "cuda" else torch.bfloat16
+else:
+    DEVICE = "cpu"
+    DTYPE = "bfloat16"
+
 # RealVisXL Lightning: CFG 1.0–2.0, 4–6 steps. Higher values deep-fry the image.
 DEFAULT_STEPS = int(os.getenv("SD_STEPS", "6"))
 DEFAULT_CFG = float(os.getenv("SD_CFG", "1.5"))
@@ -39,6 +55,19 @@ LIGHTNING_MAX_CFG = 2.0
 LIGHTNING_MIN_STEPS = 4
 LIGHTNING_MAX_STEPS = 6
 _lock = threading.Lock()
+
+pipe = None
+img2img_pipe = None
+_ACTIVE = {
+    "custom_model": None,
+    "active_lora": None,
+    "lora_scale": DEFAULT_LORA_SCALE,
+    "lora_trigger": "",
+    "hf_manifest": None,
+    "load_error": None,
+    "model": MODEL_ID,
+}
+
 
 def _cpu_infer_threads() -> int:
     """Leave cores free for uvicorn + Ollama while SDXL runs on CPU."""
@@ -52,7 +81,7 @@ def _cpu_infer_threads() -> int:
     return max(1, n - reserved)
 
 
-if DEVICE == "cpu":
+if _RUNTIME_OK and DEVICE == "cpu":
     _THREADS = _cpu_infer_threads()
     os.environ.setdefault("OMP_NUM_THREADS", str(_THREADS))
     os.environ.setdefault("MKL_NUM_THREADS", str(_THREADS))
@@ -61,6 +90,68 @@ if DEVICE == "cpu":
         torch.set_num_interop_threads(1)
     except RuntimeError:
         pass
+
+
+def hf_models_dir() -> Path:
+    raw = (os.getenv("SD_HF_MODELS_DIR") or "").strip()
+    if raw:
+        return Path(raw)
+    return BASE_DIR / "hf_models"
+
+
+def read_active_image_manifest(directory: Path | None = None) -> dict:
+    """Load active_image_model.json written by hf_model_sync.py."""
+    root = directory or hf_models_dir()
+    path = root / "active_image_model.json"
+    if not path.is_file():
+        alt = BASE_DIR / "active_image_model.json"
+        path = alt if alt.is_file() else path
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception as e:
+        print(f"[sd_node] manifest read error: {type(e).__name__}: {e}", flush=True)
+        return {}
+
+
+def resolve_image_selection(manifest: dict | None = None) -> dict:
+    man = dict(manifest if manifest is not None else read_active_image_manifest())
+    custom = (os.getenv("SD_CUSTOM_MODEL_PATH") or man.get("custom_model_path") or "").strip() or None
+    lora = (os.getenv("SD_LORA_PATH") or man.get("lora_path") or "").strip() or None
+    trigger = (os.getenv("SD_LORA_TRIGGER") or man.get("lora_trigger") or "").strip()
+    raw_scale = os.getenv("SD_LORA_SCALE")
+    if raw_scale is None or str(raw_scale).strip() == "":
+        raw_scale = man.get("lora_scale", DEFAULT_LORA_SCALE)
+    try:
+        scale = float(raw_scale)
+    except Exception:
+        scale = DEFAULT_LORA_SCALE
+    scale = max(0.0, min(1.5, scale))
+    if custom and not Path(custom).exists():
+        print(f"[sd_node] custom model path missing: {custom}", flush=True)
+        custom = None
+    if lora and not Path(lora).exists():
+        print(f"[sd_node] LoRA path missing: {lora}", flush=True)
+        lora = None
+    return {
+        "custom_model": custom,
+        "active_lora": lora,
+        "lora_scale": scale,
+        "lora_trigger": trigger,
+        "hf_manifest": man or None,
+    }
+
+
+def apply_lora_trigger(prompt: str, trigger: str | None = None) -> str:
+    trig = (trigger if trigger is not None else _ACTIVE.get("lora_trigger") or "").strip()
+    text = (prompt or "").strip()
+    if not trig:
+        return text
+    if trig.lower() in text.lower():
+        return text
+    return f"{trig}, {text}" if text else trig
 
 
 def _dtype_kwargs() -> dict:
@@ -93,44 +184,147 @@ def _load_sdxl_pipe():
         return StableDiffusionXLPipeline.from_pretrained(MODEL_ID, **alt)
 
 
-print(f"[sd_node] loading {MODEL_ID} on {DEVICE} ({DTYPE})...", flush=True)
-CACHE_DIR.mkdir(parents=True, exist_ok=True)
-pipe = _load_sdxl_pipe()
-# DPM++ 2M (non-SDE) + trailing Karras stays crisp on Lightning.
-# SDE injects extra noise that turns dark walls and skin into painterly smears.
-pipe.scheduler = DPMSolverMultistepScheduler.from_config(
-    pipe.scheduler.config,
-    use_karras_sigmas=True,
-    algorithm_type="dpmsolver++",
-    timestep_spacing="trailing",
-)
-pipe.to(DEVICE)
-# SDXL VAE in fp16/bf16 burns highlights and blotches color. Keep decode in float32
-# on both CUDA and CPU; tiling/slicing below keep the extra VAE memory bounded.
-if hasattr(pipe, "upcast_vae"):
-    pipe.upcast_vae()
-elif hasattr(pipe, "vae"):
-    pipe.vae.to(dtype=torch.float32)
-if hasattr(pipe, "vae") and hasattr(pipe.vae, "config"):
+def _load_custom_checkpoint(path: str):
+    p = Path(path)
+    kwargs = {
+        "low_cpu_mem_usage": True,
+        **_dtype_kwargs(),
+    }
+    if p.is_dir() or (p / "model_index.json").is_file():
+        folder = str(p if p.is_dir() else p.parent)
+        try:
+            return StableDiffusionXLPipeline.from_pretrained(folder, local_files_only=True, **kwargs)
+        except TypeError:
+            alt = dict(kwargs)
+            if "torch_dtype" in alt:
+                alt["dtype"] = alt.pop("torch_dtype")
+            else:
+                alt["torch_dtype"] = alt.pop("dtype", DTYPE)
+            return StableDiffusionXLPipeline.from_pretrained(folder, local_files_only=True, **alt)
+    if not hasattr(StableDiffusionXLPipeline, "from_single_file"):
+        raise RuntimeError("diffusers has no StableDiffusionXLPipeline.from_single_file")
     try:
-        pipe.vae.config.force_upcast = True
-    except Exception:
-        pass
-try:
-    pipe.enable_attention_slicing(1)
-except Exception:
-    pipe.enable_attention_slicing()
-if hasattr(pipe, "vae") and hasattr(pipe.vae, "enable_tiling"):
-    pipe.vae.enable_tiling()
-if hasattr(pipe, "vae") and hasattr(pipe.vae, "enable_slicing"):
-    pipe.vae.enable_slicing()
-img2img_pipe = StableDiffusionXLImg2ImgPipeline.from_pipe(pipe)
+        return StableDiffusionXLPipeline.from_single_file(str(p), **kwargs)
+    except TypeError:
+        alt = dict(kwargs)
+        if "torch_dtype" in alt:
+            alt["dtype"] = alt.pop("torch_dtype")
+        else:
+            alt["torch_dtype"] = alt.pop("dtype", DTYPE)
+        return StableDiffusionXLPipeline.from_single_file(str(p), **alt)
 
-print(
-    f"[sd_node] ready on :7860 | model={MODEL_ID} | device={DEVICE} | "
-    f"scheduler=dpmsolver++-karras-trailing | steps={DEFAULT_STEPS} | cfg={DEFAULT_CFG} | vae=fp32",
-    flush=True,
-)
+
+def _apply_lora(target_pipe, lora_path: str, scale: float):
+    path = Path(lora_path)
+    weight = path.name if path.is_file() else None
+    folder = str(path.parent if path.is_file() else path)
+    try:
+        if weight:
+            target_pipe.load_lora_weights(folder, weight_name=weight)
+        else:
+            target_pipe.load_lora_weights(folder)
+    except TypeError:
+        target_pipe.load_lora_weights(str(path))
+    if hasattr(target_pipe, "fuse_lora"):
+        try:
+            target_pipe.fuse_lora(lora_scale=scale)
+            return target_pipe
+        except Exception:
+            pass
+    if hasattr(target_pipe, "set_adapters"):
+        try:
+            target_pipe.set_adapters(["default"], adapter_weights=[scale])
+        except Exception:
+            pass
+    return target_pipe
+
+
+def _prepare_pipe(pipe):
+    pipe.scheduler = DPMSolverMultistepScheduler.from_config(
+        pipe.scheduler.config,
+        use_karras_sigmas=True,
+        algorithm_type="dpmsolver++",
+        timestep_spacing="trailing",
+    )
+    pipe.to(DEVICE)
+    # SDXL VAE in fp16/bf16 burns highlights and blotches color. Keep decode in float32
+    # on both CUDA and CPU; tiling/slicing below keep the extra VAE memory bounded.
+    if hasattr(pipe, "upcast_vae"):
+        pipe.upcast_vae()
+    elif hasattr(pipe, "vae"):
+        pipe.vae.to(dtype=torch.float32)
+    if hasattr(pipe, "vae") and hasattr(pipe.vae, "config"):
+        try:
+            pipe.vae.config.force_upcast = True
+        except Exception:
+            pass
+    try:
+        pipe.enable_attention_slicing(1)
+    except Exception:
+        pipe.enable_attention_slicing()
+    if hasattr(pipe, "vae") and hasattr(pipe.vae, "enable_tiling"):
+        pipe.vae.enable_tiling()
+    if hasattr(pipe, "vae") and hasattr(pipe.vae, "enable_slicing"):
+        pipe.vae.enable_slicing()
+    return pipe
+
+
+def load_runtime(selection: dict | None = None) -> dict:
+    """Load default RealVisXL, optionally swapping in a trained HF checkpoint/LoRA."""
+    global pipe, img2img_pipe, _ACTIVE
+    if not _RUNTIME_OK:
+        raise RuntimeError("SDXL runtime (torch/diffusers) is not available")
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    sel = selection or resolve_image_selection()
+    _ACTIVE.update(sel)
+    _ACTIVE["load_error"] = None
+    _ACTIVE["model"] = MODEL_ID
+    custom = sel.get("custom_model")
+    lora = sel.get("active_lora")
+    scale = float(sel.get("lora_scale") or DEFAULT_LORA_SCALE)
+    loaded = None
+    used_custom = False
+    used_lora = False
+    try:
+        if custom:
+            print(f"[sd_node] loading custom HF checkpoint {custom} on {DEVICE} ({DTYPE})...", flush=True)
+            loaded = _load_custom_checkpoint(custom)
+            used_custom = True
+            _ACTIVE["model"] = custom
+        else:
+            print(f"[sd_node] loading {MODEL_ID} on {DEVICE} ({DTYPE})...", flush=True)
+            loaded = _load_sdxl_pipe()
+        if lora:
+            print(f"[sd_node] loading LoRA {lora} scale={scale}...", flush=True)
+            loaded = _apply_lora(loaded, lora, scale)
+            used_lora = True
+    except Exception as e:
+        err = f"{type(e).__name__}: {e}"
+        print(
+            f"[sd_node] custom HF checkpoint/LoRA failed ({err}); "
+            f"falling back to {MODEL_ID}",
+            flush=True,
+        )
+        _ACTIVE["load_error"] = err
+        _ACTIVE["custom_model"] = None
+        _ACTIVE["active_lora"] = None
+        _ACTIVE["model"] = MODEL_ID
+        used_custom = False
+        used_lora = False
+        loaded = _load_sdxl_pipe()
+    loaded = _prepare_pipe(loaded)
+    pipe = loaded
+    img2img_pipe = StableDiffusionXLImg2ImgPipeline.from_pipe(pipe)
+    if not used_lora:
+        _ACTIVE["active_lora"] = None if _ACTIVE.get("load_error") else _ACTIVE.get("active_lora")
+    print(
+        f"[sd_node] ready on :7860 | model={_ACTIVE['model']} | device={DEVICE} | "
+        f"scheduler=dpmsolver++-karras-trailing | steps={DEFAULT_STEPS} | cfg={DEFAULT_CFG} | vae=fp32 | "
+        f"lora={_ACTIVE.get('active_lora')} | custom={_ACTIVE.get('custom_model')}",
+        flush=True,
+    )
+    return dict(_ACTIVE)
+
 
 NEG = (
     "oil painting, painting, painterly, brush strokes, brushstrokes, illustration, "
@@ -169,22 +363,22 @@ def _build_prompt(p: str) -> tuple[str, str, bool]:
             "color, colorful, gray, shading, gradient, 3d, photo, shadows, blurry",
             True,
         )
-    return (
+    photo = (
         "raw DSLR photograph, natural skin pores, subtle natural freckles, "
-        f"sharp individual hair strands, natural soft studio lighting, {short_p}",
-        NEG,
-        False,
+        f"sharp individual hair strands, natural soft studio lighting, {short_p}"
     )
+    photo = apply_lora_trigger(photo)
+    return (photo, NEG, False)
 
 
 def _build_edit_prompt(p: str) -> tuple[str, str]:
     """Правка: сначала само изменение, потом identity/качество. CLIP режет хвост."""
     short_p = " ".join(_neutralize_photo_prompt(p).split()[:72])
-    return (
+    body = (
         f"{short_p}, clearly visible requested change, same person, same face, "
-        "raw DSLR photograph, natural skin pores, sharp individual hair strands",
-        NEG,
+        "raw DSLR photograph, natural skin pores, sharp individual hair strands"
     )
+    return (apply_lora_trigger(body), NEG)
 
 
 def _parse_seed(raw) -> int:
@@ -269,6 +463,28 @@ def _fit_size(im: Image.Image, max_side: int | None = None) -> Image.Image:
     return im.resize((nw, nh), Image.LANCZOS)
 
 
+def status_payload() -> dict:
+    dtype = str(DTYPE).replace("torch.", "")
+    return {
+        "ok": True,
+        "device": DEVICE,
+        "dtype": dtype,
+        "model": _ACTIVE.get("model") or MODEL_ID,
+        "scheduler": "dpmsolver++_karras_trailing",
+        "steps": DEFAULT_STEPS,
+        "cfg": DEFAULT_CFG,
+        "vae": "float32",
+        "cache_dir": str(CACHE_DIR),
+        "port": 7860,
+        "active_lora": _ACTIVE.get("active_lora"),
+        "custom_model": _ACTIVE.get("custom_model"),
+        "lora_scale": _ACTIVE.get("lora_scale"),
+        "lora_trigger": _ACTIVE.get("lora_trigger") or "",
+        "hf_manifest": _ACTIVE.get("hf_manifest"),
+        "load_error": _ACTIVE.get("load_error"),
+    }
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if self.path == "/health":
@@ -277,20 +493,7 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
         elif self.path == "/status":
-            data = json.dumps(
-                {
-                    "ok": True,
-                    "device": DEVICE,
-                    "dtype": str(DTYPE).replace("torch.", ""),
-                    "model": MODEL_ID,
-                    "scheduler": "dpmsolver++_karras_trailing",
-                    "steps": DEFAULT_STEPS,
-                    "cfg": DEFAULT_CFG,
-                    "vae": "float32",
-                    "cache_dir": str(CACHE_DIR),
-                    "port": 7860,
-                }
-            ).encode()
+            data = json.dumps(status_payload()).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
@@ -388,4 +591,5 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    load_runtime()
     ThreadingHTTPServer(("0.0.0.0", 7860), Handler).serve_forever()

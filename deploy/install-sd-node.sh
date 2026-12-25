@@ -30,14 +30,18 @@ fi
   || .venv_sd/bin/pip install -q torch
 .venv_sd/bin/pip install -q "diffusers>=0.30" transformers accelerate peft huggingface-hub pillow safetensors
 
-# актуальный sd_node.py из репозитория
-if [ -f "$REPO_DIR/deploy/sd_node.py" ]; then
+# актуальный sd_node.py из репозитория (SDXL + optional HF LoRA/checkpoint)
+if [ -f "$REPO_DIR/image_node/sd_node.py" ]; then
+  cp -f "$REPO_DIR/image_node/sd_node.py" "$SD_DIR/sd_node.py"
+  echo "[ok] sd_node.py from image_node (RealVisXL SDXL, optional HF LoRA)"
+elif [ -f "$REPO_DIR/deploy/sd_node.py" ]; then
   cp -f "$REPO_DIR/deploy/sd_node.py" "$SD_DIR/sd_node.py"
-  echo "[ok] sd_node.py from repo (HF sync on every start)"
+  echo "[ok] sd_node.py from deploy/"
 else
-  echo "ERROR: нет $REPO_DIR/deploy/sd_node.py"
+  echo "ERROR: нет $REPO_DIR/image_node/sd_node.py"
   exit 1
 fi
+mkdir -p "$SD_DIR/hf_models"
 
 # .env
 {
