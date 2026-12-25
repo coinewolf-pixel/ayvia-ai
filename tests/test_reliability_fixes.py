@@ -129,8 +129,13 @@ def test_stats_and_ledger_return_200_when_chain_is_down(iso_env, monkeypatch):
     with TestClient(server.app) as client:
         stats = client.get("/stats")
         ledger = client.get("/ledger")
+        balance = client.get("/balance/worker-test-1")
         assert stats.status_code == 200, stats.text
         assert ledger.status_code == 200, ledger.text
+        assert balance.status_code == 200, balance.text
+        b = balance.json()
+        assert b["chain_available"] is False
+        assert b["credits"] is None
         s = stats.json()
         l = ledger.json()
         assert s["chain_available"] is False
@@ -145,6 +150,9 @@ def test_stats_and_ledger_return_200_when_chain_is_down(iso_env, monkeypatch):
         js = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
         assert "chain_available === false" in js
         assert "data.total_credits == null" in js
+        wallet = (ROOT / "web" / "wallet.html").read_text(encoding="utf-8")
+        assert "b.credits==null" in wallet
+        assert "b.credits??0" not in wallet
 
 
 def test_hf_sync_status_hides_paths_from_non_admin(iso_env, monkeypatch, tmp_path):

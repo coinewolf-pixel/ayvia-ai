@@ -55,7 +55,7 @@
     </div>
     <div class="bal" id="bal" style="display:none">
       <div class="l">Баланс за выполненную работу</div>
-      <div class="n" id="credits">0</div>
+      <div class="n" id="credits">—</div>
       <div class="u">кредитов</div>
     </div>
     <p class="muted" id="hint" style="margin-top:8px">Введи свой ID и нажми «Показать».</p>
@@ -79,7 +79,13 @@ async function load(){
   $("hint").textContent="Загружаю...";
   try{
     const b=await (await fetch(API+"/balance/"+encodeURIComponent(id))).json();
-    $("credits").textContent=(b.credits??0);
+    if(!b || b.chain_available===false || b.credits==null){
+      $("bal").style.display="none";
+      $("hint").textContent="Ayvia Chain недоступен.";
+      $("workPanel").style.display="none";
+      return;
+    }
+    $("credits").textContent=String(b.credits);
     $("bal").style.display="block"; $("hint").textContent="";
   }catch(e){$("hint").textContent="Не удалось получить баланс. Сервер запущен?";return}
   try{

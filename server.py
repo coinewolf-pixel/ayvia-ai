@@ -926,9 +926,24 @@ def ask_law_endpoint(body: LawIn):
 @app.get("/balance/{worker_id}")
 def balance_endpoint(worker_id: str):
     try:
-        return httpx.get(f"{CHAIN_URL}/balance/{worker_id}", timeout=10).json()
-    except Exception as e:
-        raise HTTPException(502, f"блокчейн недоступен: {e}")
+        data = httpx.get(f"{CHAIN_URL}/balance/{worker_id}", timeout=10).json()
+    except Exception:
+        return {
+            "chain_available": False,
+            "worker_id": worker_id,
+            "credits": None,
+            "detail": "блокчейн недоступен",
+        }
+    if isinstance(data, dict):
+        data = dict(data)
+        data.setdefault("chain_available", True)
+        return data
+    return {
+        "chain_available": False,
+        "worker_id": worker_id,
+        "credits": None,
+        "detail": "блокчейн недоступен",
+    }
 
 def _chain_down_ledger() -> dict:
     return {
