@@ -1,24 +1,36 @@
 from __future__ import annotations
+import importlib.util
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SD_NODE = (ROOT / "image_node" / "sd_node.py").read_text(encoding="utf-8")
 
 
+def _load_sd_node():
+    spec = importlib.util.spec_from_file_location(
+        "ayvia_sd_node_quality", ROOT / "image_node" / "sd_node.py"
+    )
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def test_lightning_defaults_stay_in_safe_range():
-    assert 'DEFAULT_STEPS = int(os.getenv("SD_STEPS", "6"))' in SD_NODE
-    assert 'DEFAULT_CFG = float(os.getenv("SD_CFG", "1.5"))' in SD_NODE
-    assert "LIGHTNING_MAX_CFG = 2.0" in SD_NODE
-    assert "LIGHTNING_MAX_STEPS = 6" in SD_NODE
+    assert 'DEFAULT_STEPS = int(os.getenv("SD_STEPS", "8"))' in SD_NODE
+    assert 'DEFAULT_CFG = float(os.getenv("SD_CFG", "1.8"))' in SD_NODE
+    assert "LIGHTNING_MAX_CFG = 2.5" in SD_NODE
+    assert "LIGHTNING_MAX_STEPS = 8" in SD_NODE
     assert "_clamp_cfg(" in SD_NODE
     assert "_clamp_steps(" in SD_NODE
 
 
 def test_lightning_scheduler_uses_trailing_timesteps():
-    assert 'algorithm_type="dpmsolver++"' in SD_NODE
-    assert 'algorithm_type="sde-dpmsolver++"' not in SD_NODE
-    assert "use_karras_sigmas=True" in SD_NODE
+    assert "EulerDiscreteScheduler.from_config(" in SD_NODE
     assert 'timestep_spacing="trailing"' in SD_NODE
+    assert '"scheduler": "euler_trailing"' in SD_NODE
+    assert "DPMSolverMultistepScheduler" not in SD_NODE
+    assert "use_karras_sigmas=True" not in SD_NODE
 
 
 def test_vae_is_upcast_on_cpu_and_cuda():
@@ -45,18 +57,62 @@ def test_cpu_threads_leave_room_for_chat_and_ollama():
 
 
 def test_default_prompts_prefer_raw_dslr_photography():
-    assert "raw DSLR photograph" in SD_NODE
-    assert "natural skin pores" in SD_NODE
-    assert "sharp individual hair strands" in SD_NODE
-    assert "oil painting, painting, painterly, brush strokes" in SD_NODE
-    assert "digital art, cgi, 3d render, airbrushed, smudged, plastic skin" in SD_NODE
-    assert "deep fried, deformed face" in SD_NODE
+    assert "candid raw DSLR photograph" in SD_NODE
+    assert "clean natural skin" in SD_NODE
+    assert "soft natural daylight" in SD_NODE
+    assert "subtle natural freckles" not in SD_NODE
+    assert "extra limbs, extra legs, extra arms, detached limb" in SD_NODE
+    assert "oil painting, painterly, illustration, cgi, 3d render, plastic skin" in SD_NODE
     assert "float32" in SD_NODE
     media_py = (ROOT / "media.py").read_text(encoding="utf-8")
     assert "raw DSLR photograph" in media_py
     assert "sharp focus, 8k" not in media_py
     assert "_neutralize_photo_prompt" in media_py
     assert "_mostly_english" in media_py
+
+
+def test_photo_prompts_do_not_inject_freckles_and_keep_subject_first():
+    sd = _load_sd_node()
+    subject = "woman sitting on a bed, one knee raised, looking at the camera"
+    photo, neg, is_col = sd._build_prompt(subject)
+    assert is_col is False
+    assert "subtle natural freckles" not in photo.lower()
+    assert "freckles" not in photo.lower()
+    assert photo.startswith(subject)
+    assert photo.index(subject) < photo.index("candid raw DSLR photograph")
+    assert "clean natural skin" in photo
+    assert "soft natural daylight" in photo
+    assert neg == sd.NEG
+
+
+def test_negative_prompt_keeps_anatomy_terms_in_clip_window():
+    sd = _load_sd_node()
+    words = sd.NEG.replace(",", " ").split()
+    assert len(words) < 70
+    front = sd.NEG.lower()
+    for term in ("extra limbs", "extra legs", "detached limb", "bad anatomy"):
+        assert term in front
+        assert front.index(term) < front.index("oil painting")
+        assert front.index(term) < front.index("cgi")
+    assert front.startswith("extra limbs, extra legs, extra arms, detached limb")
+
+
+def test_lightning_steps_and_cfg_allow_eight_and_two_point_five():
+    sd = _load_sd_node()
+    assert sd.DEFAULT_STEPS == 8
+    assert sd.DEFAULT_CFG == 1.8
+    assert sd.LIGHTNING_MAX_STEPS == 8
+    assert sd.LIGHTNING_MAX_CFG == 2.5
+    assert sd._clamp_steps(8) == 8
+    assert sd._clamp_steps(9) == 8
+    assert sd._clamp_steps(3) == 4
+    assert sd._clamp_cfg(2.5) == 2.5
+    assert sd._clamp_cfg(3.0) == 2.5
+    assert sd._clamp_cfg(0.5) == 1.0
+    status = sd.status_payload()
+    assert status["scheduler"] == "euler_trailing"
+    assert status["steps"] == 8
+    assert status["cfg"] == 1.8
 
 
 def test_art_trigger_buzzwords_are_stripped_from_user_prompts():

@@ -22,7 +22,7 @@ try:
     import torch
     from PIL import Image
     from diffusers import (
-        DPMSolverMultistepScheduler,
+        EulerDiscreteScheduler,
         StableDiffusionXLImg2ImgPipeline,
         StableDiffusionXLPipeline,
     )
@@ -30,7 +30,7 @@ try:
 except Exception:  # tests import helpers without the SDXL runtime
     torch = None  # type: ignore[assignment]
     Image = None  # type: ignore[assignment]
-    DPMSolverMultistepScheduler = None  # type: ignore[assignment]
+    EulerDiscreteScheduler = None  # type: ignore[assignment]
     StableDiffusionXLImg2ImgPipeline = None  # type: ignore[assignment]
     StableDiffusionXLPipeline = None  # type: ignore[assignment]
     _RUNTIME_OK = False
@@ -47,13 +47,13 @@ else:
     DEVICE = "cpu"
     DTYPE = "bfloat16"
 
-# RealVisXL Lightning: CFG 1.0–2.0, 4–6 steps. Higher values deep-fry the image.
-DEFAULT_STEPS = int(os.getenv("SD_STEPS", "6"))
-DEFAULT_CFG = float(os.getenv("SD_CFG", "1.5"))
+# RealVisXL Lightning + Euler trailing: CFG 1.0–2.5, 4–8 steps.
+DEFAULT_STEPS = int(os.getenv("SD_STEPS", "8"))
+DEFAULT_CFG = float(os.getenv("SD_CFG", "1.8"))
 LIGHTNING_MIN_CFG = 1.0
-LIGHTNING_MAX_CFG = 2.0
+LIGHTNING_MAX_CFG = 2.5
 LIGHTNING_MIN_STEPS = 4
-LIGHTNING_MAX_STEPS = 6
+LIGHTNING_MAX_STEPS = 8
 _lock = threading.Lock()
 
 pipe = None
@@ -240,10 +240,8 @@ def _apply_lora(target_pipe, lora_path: str, scale: float):
 
 
 def _prepare_pipe(pipe):
-    pipe.scheduler = DPMSolverMultistepScheduler.from_config(
+    pipe.scheduler = EulerDiscreteScheduler.from_config(
         pipe.scheduler.config,
-        use_karras_sigmas=True,
-        algorithm_type="dpmsolver++",
         timestep_spacing="trailing",
     )
     pipe.to(DEVICE)
@@ -319,7 +317,7 @@ def load_runtime(selection: dict | None = None) -> dict:
         _ACTIVE["active_lora"] = None if _ACTIVE.get("load_error") else _ACTIVE.get("active_lora")
     print(
         f"[sd_node] ready on :7860 | model={_ACTIVE['model']} | device={DEVICE} | "
-        f"scheduler=dpmsolver++-karras-trailing | steps={DEFAULT_STEPS} | cfg={DEFAULT_CFG} | vae=fp32 | "
+        f"scheduler=euler_trailing | steps={DEFAULT_STEPS} | cfg={DEFAULT_CFG} | vae=fp32 | "
         f"lora={_ACTIVE.get('active_lora')} | custom={_ACTIVE.get('custom_model')}",
         flush=True,
     )
@@ -327,12 +325,10 @@ def load_runtime(selection: dict | None = None) -> dict:
 
 
 NEG = (
-    "oil painting, painting, painterly, brush strokes, brushstrokes, illustration, "
-    "digital art, cgi, 3d render, airbrushed, smudged, plastic skin, oversaturated, "
-    "deep fried, deformed face, deformed iris, deformed pupils, semi-realistic, "
-    "3d, render, sketch, cartoon, drawing, anime, worst quality, low quality, "
-    "jpeg artifacts, ugly, extra fingers, mutated hands, poorly drawn face, "
-    "deformed, blurry, bad anatomy, extra limbs, doll, waxy, watermark, text"
+    "extra limbs, extra legs, extra arms, detached limb, fused limbs, bad anatomy, "
+    "deformed body, mutated hands, extra fingers, deformed face, cross-eyed, "
+    "oil painting, painterly, illustration, cgi, 3d render, plastic skin, "
+    "airbrushed, blurry, low quality, jpeg artifacts, watermark, text"
 )
 
 _ART_TRIGGER_RE = re.compile(
@@ -363,10 +359,11 @@ def _build_prompt(p: str) -> tuple[str, str, bool]:
             "color, colorful, gray, shading, gradient, 3d, photo, shadows, blurry",
             True,
         )
-    photo = (
-        "raw DSLR photograph, natural skin pores, subtle natural freckles, "
-        f"sharp individual hair strands, natural soft studio lighting, {short_p}"
+    quality = (
+        "candid raw DSLR photograph, clean natural skin, sharp focus, "
+        "soft natural daylight"
     )
+    photo = f"{short_p}, {quality}" if short_p else quality
     photo = apply_lora_trigger(photo)
     return (photo, NEG, False)
 
@@ -470,7 +467,7 @@ def status_payload() -> dict:
         "device": DEVICE,
         "dtype": dtype,
         "model": _ACTIVE.get("model") or MODEL_ID,
-        "scheduler": "dpmsolver++_karras_trailing",
+        "scheduler": "euler_trailing",
         "steps": DEFAULT_STEPS,
         "cfg": DEFAULT_CFG,
         "vae": "float32",
