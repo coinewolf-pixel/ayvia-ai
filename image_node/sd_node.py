@@ -1,11 +1,12 @@
 from __future__ import annotations
 """
-AYVIA SD Image Node (:7860).
-Автоматически использует CUDA (float16) при наличии GPU, иначе CPU (float32).
-Модель: Realistic Vision V5.1 + VAE sd-vae-ft-mse + DPM++ 2M Karras + AYVIA LoRA.
-Эндпоинты: GET /health, GET /status, POST /generate, POST /edit (img2img).
+AYVIA SDXL Image Node (:7860).
+CUDA (float16) when a GPU is present, otherwise CPU (bfloat16).
+Model: SG161222/RealVisXL_V4.0_Lightning.
+Endpoints: GET /health, GET /status, POST /generate, POST /edit (img2img).
 """
 import base64
+import inspect
 import io
 import json
 import os
@@ -17,107 +18,73 @@ from pathlib import Path
 import torch
 from PIL import Image
 from diffusers import (
-    AutoencoderKL,
     DPMSolverMultistepScheduler,
-    StableDiffusionImg2ImgPipeline,
-    StableDiffusionPipeline,
+    StableDiffusionXLImg2ImgPipeline,
+    StableDiffusionXLPipeline,
 )
 
 BASE_DIR = Path("/home/n-ayvia/ayvia_image_node")
-CACHE_DIR = BASE_DIR / "models_sd15"
-LORA_DIR = CACHE_DIR / "ayvia_sd15_lora"
-HF_REPO = os.getenv("HF_MODELS_REPO", "wolf77771/ayvia-models").strip()
-HF_TOKEN = (os.getenv("HF_TOKEN") or "").strip() or None
+CACHE_DIR = BASE_DIR / "models_sdxl"
+MODEL_ID = "SG161222/RealVisXL_V4.0_Lightning"
 
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
-DTYPE = torch.float16 if DEVICE == "cuda" else torch.float32
-DEFAULT_STEPS = int(os.getenv("SD_STEPS", "24" if DEVICE == "cuda" else "20"))
-DEFAULT_CFG = float(os.getenv("SD_CFG", "6.2"))
-LORA_WEIGHT = float(os.getenv("SD_LORA_WEIGHT", "0.75"))
+DTYPE = torch.float16 if DEVICE == "cuda" else torch.bfloat16
+DEFAULT_STEPS = int(os.getenv("SD_STEPS", "6"))
+DEFAULT_CFG = float(os.getenv("SD_CFG", "2.0"))
 _lock = threading.Lock()
 
+if DEVICE == "cpu":
+    torch.set_num_threads(max(1, (os.cpu_count() or 4) - 2))
 
-def sync_ayvia_lora() -> bool:
-    CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    print(f"[sd_node] HF sync LoRA: {HF_REPO} -> {LORA_DIR}", flush=True)
+
+def _dtype_kwargs() -> dict:
+    """Pass dtype in a way that works on older and newer diffusers."""
     try:
-        from huggingface_hub import snapshot_download
-
-        snapshot_download(
-            repo_id=HF_REPO,
-            allow_patterns=["ayvia_sd15_lora/*", "ayvia_sd15_lora/**"],
-            local_dir=str(CACHE_DIR),
-            token=HF_TOKEN,
-            force_download=False,
-        )
-    except Exception as e:
-        print(f"[sd_node] HF sync warning: {e}", flush=True)
-
-    candidates = [
-        LORA_DIR / "adapter_model.safetensors",
-        CACHE_DIR / "adapter_model.safetensors",
-        *CACHE_DIR.rglob("adapter_model.safetensors"),
-    ]
-    for p in candidates:
-        if p.is_file():
-            if p.parent != LORA_DIR:
-                LORA_DIR.mkdir(parents=True, exist_ok=True)
-                for f in p.parent.iterdir():
-                    dest = LORA_DIR / f.name
-                    if not dest.exists():
-                        try:
-                            dest.write_bytes(f.read_bytes())
-                        except Exception:
-                            pass
-            print(f"[sd_node] LoRA OK: {p}", flush=True)
-            return True
-    print("[sd_node] LoRA not found — base Realistic Vision only", flush=True)
-    return False
+        params = inspect.signature(StableDiffusionXLPipeline.from_pretrained).parameters
+    except (TypeError, ValueError):
+        params = {}
+    if "dtype" in params and "torch_dtype" not in params:
+        return {"dtype": DTYPE}
+    return {"torch_dtype": DTYPE}
 
 
-has_ayvia = sync_ayvia_lora()
+def _load_sdxl_pipe():
+    kwargs = {
+        "variant": "fp16",
+        "use_safetensors": True,
+        "cache_dir": str(CACHE_DIR),
+        **_dtype_kwargs(),
+    }
+    try:
+        return StableDiffusionXLPipeline.from_pretrained(MODEL_ID, **kwargs)
+    except TypeError:
+        alt = dict(kwargs)
+        if "torch_dtype" in alt:
+            alt["dtype"] = alt.pop("torch_dtype")
+        else:
+            alt["torch_dtype"] = alt.pop("dtype", DTYPE)
+        return StableDiffusionXLPipeline.from_pretrained(MODEL_ID, **alt)
 
-print(f"[sd_node] loading Realistic Vision V5.1 on {DEVICE} ({DTYPE})...", flush=True)
-vae = AutoencoderKL.from_pretrained(
-    "stabilityai/sd-vae-ft-mse",
-    torch_dtype=DTYPE,
-    cache_dir=str(CACHE_DIR),
-)
-pipe = StableDiffusionPipeline.from_pretrained(
-    "SG161222/Realistic_Vision_V5.1_noVAE",
-    vae=vae,
-    torch_dtype=DTYPE,
-    safety_checker=None,
-    requires_safety_checker=False,
-    cache_dir=str(CACHE_DIR),
-)
+
+print(f"[sd_node] loading {MODEL_ID} on {DEVICE} ({DTYPE})...", flush=True)
+CACHE_DIR.mkdir(parents=True, exist_ok=True)
+pipe = _load_sdxl_pipe()
 pipe.scheduler = DPMSolverMultistepScheduler.from_config(
     pipe.scheduler.config,
     use_karras_sigmas=True,
-    algorithm_type="dpmsolver++",
+    algorithm_type="sde-dpmsolver++",
 )
-
-if has_ayvia and (LORA_DIR / "adapter_model.safetensors").exists():
-    try:
-        from safetensors.torch import load_file
-
-        sd = load_file(str(LORA_DIR / "adapter_model.safetensors"))
-        clean_sd = {k.replace("base_model.model.", ""): v for k, v in sd.items()}
-        pipe.load_lora_weights(clean_sd, adapter_name="ayvia", prefix=None)
-        pipe.set_adapters(["ayvia"], adapter_weights=[LORA_WEIGHT])
-        print(f"[sd_node] AYVIA LoRA ON (weight={LORA_WEIGHT})", flush=True)
-    except Exception as e:
-        print(f"[sd_node] AYVIA LoRA skip ({e})", flush=True)
-        has_ayvia = False
-else:
-    has_ayvia = False
-
-pipe.enable_attention_slicing()
 pipe.to(DEVICE)
-img2img_pipe = StableDiffusionImg2ImgPipeline.from_pipe(pipe)
+if DEVICE == "cuda" and hasattr(pipe, "upcast_vae"):
+    pipe.upcast_vae()
+pipe.enable_attention_slicing()
+if hasattr(pipe, "vae") and hasattr(pipe.vae, "enable_tiling"):
+    pipe.vae.enable_tiling()
+img2img_pipe = StableDiffusionXLImg2ImgPipeline.from_pipe(pipe)
 
 print(
-    f"[sd_node] ready on :7860 | device={DEVICE} | scheduler=DPM++2M-Karras | steps={DEFAULT_STEPS} | cfg={DEFAULT_CFG}",
+    f"[sd_node] ready on :7860 | model={MODEL_ID} | device={DEVICE} | "
+    f"scheduler=sde-dpmsolver++-karras | steps={DEFAULT_STEPS} | cfg={DEFAULT_CFG}",
     flush=True,
 )
 
@@ -132,7 +99,7 @@ NEG = (
 def _build_prompt(p: str) -> tuple[str, str, bool]:
     low = p.lower()
     is_col = any(w in low for w in ("ներկիր", "nerkir", "раскраск", "coloring", "line art"))
-    short_p = " ".join(p.split()[:42])
+    short_p = " ".join(p.split()[:64])
     if is_col:
         return (
             f"coloring book page, clean black ink outlines, white background, {short_p}",
@@ -158,7 +125,30 @@ def _parse_seed(raw) -> int:
         return random.randint(1, 2147483647)
 
 
-def _fit_size(im: Image.Image, max_side: int = 768) -> Image.Image:
+def _round8(value, default: int) -> int:
+    try:
+        v = int(value)
+    except Exception:
+        v = default
+    return max(8, v) // 8 * 8
+
+
+def _pick_size(prompt: str, body: dict) -> tuple[int, int]:
+    low = prompt.lower()
+    if any(k in low for k in ("vertical", "portrait", "портрет")):
+        w, h = 832, 1024
+    elif any(k in low for k in ("wide", "cinematic", "landscape", "пейзаж")):
+        w, h = 1024, 832
+    else:
+        w, h = 896, 896
+    if "width" in body:
+        w = _round8(body.get("width"), w)
+    if "height" in body:
+        h = _round8(body.get("height"), h)
+    return w, h
+
+
+def _fit_size(im: Image.Image, max_side: int = 1024) -> Image.Image:
     w, h = im.size
     scale = min(max_side / max(w, h), 1.0)
     nw = max(256, int(w * scale) // 8 * 8)
@@ -169,7 +159,7 @@ def _fit_size(im: Image.Image, max_side: int = 768) -> Image.Image:
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if self.path == "/health":
-            body = b"OK ayvia-lora" if has_ayvia else b"OK base"
+            body = b"OK sdxl"
             self.send_response(200)
             self.end_headers()
             self.wfile.write(body)
@@ -178,11 +168,12 @@ class Handler(BaseHTTPRequestHandler):
                 {
                     "ok": True,
                     "device": DEVICE,
-                    "scheduler": "dpm++_2m_karras",
+                    "dtype": str(DTYPE).replace("torch.", ""),
+                    "model": MODEL_ID,
+                    "scheduler": "sde-dpmsolver++_karras",
                     "steps": DEFAULT_STEPS,
                     "cfg": DEFAULT_CFG,
-                    "ayvia_lora": has_ayvia,
-                    "hf_repo": HF_REPO,
+                    "cache_dir": str(CACHE_DIR),
                     "port": 7860,
                 }
             ).encode()
@@ -200,23 +191,13 @@ class Handler(BaseHTTPRequestHandler):
 
         if self.path == "/generate":
             p = str(body.get("prompt", "portrait of a woman")).strip()
-            low = p.lower()
-            if any(k in low for k in ("vertical", "portrait", "портрет")):
-                w, h = 512, 768
-            elif any(k in low for k in ("wide", "cinematic", "landscape", "пейзаж")):
-                w, h = 768, 512
-            else:
-                w, h = 576, 576
-            w = int(body.get("width", w)) // 8 * 8
-            h = int(body.get("height", h)) // 8 * 8
+            w, h = _pick_size(p, body)
             steps = int(body.get("steps", DEFAULT_STEPS))
             cfg = float(body.get("cfg", DEFAULT_CFG))
-            full_p, use_neg, is_col = _build_prompt(p)
+            full_p, use_neg, _is_col = _build_prompt(p)
             seed = _parse_seed(body.get("seed"))
             g = torch.Generator(DEVICE).manual_seed(seed)
             with _lock:
-                if has_ayvia:
-                    pipe.set_adapters(["ayvia"], adapter_weights=[0.0 if is_col else LORA_WEIGHT])
                 img = pipe(
                     prompt=full_p,
                     negative_prompt=use_neg,
@@ -241,13 +222,11 @@ class Handler(BaseHTTPRequestHandler):
             denoise = float(body.get("denoise", 0.45))
             steps = int(body.get("steps", DEFAULT_STEPS))
             cfg = float(body.get("cfg", DEFAULT_CFG))
-            full_p, use_neg, is_col = _build_prompt(p)
+            full_p, use_neg, _is_col = _build_prompt(p)
             src = _fit_size(Image.open(io.BytesIO(base64.b64decode(img_b64))).convert("RGB"))
             seed = _parse_seed(body.get("seed"))
             g = torch.Generator(DEVICE).manual_seed(seed)
             with _lock:
-                if has_ayvia:
-                    pipe.set_adapters(["ayvia"], adapter_weights=[0.0 if is_col else LORA_WEIGHT])
                 img = img2img_pipe(
                     prompt=full_p,
                     negative_prompt=use_neg,
