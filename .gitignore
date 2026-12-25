@@ -25,3 +25,5 @@ models/
 *.pth
 *.gguf
 data/last_preview/
+data/hf_sync_state.json
+models/hf_sync/

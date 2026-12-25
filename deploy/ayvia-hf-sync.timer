@@ -1,0 +1,11 @@
+[Unit]
+Description=Check Hugging Face for new AYVIA chat/photo models every 15 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=15min
+Persistent=true
+Unit=ayvia-hf-sync.service
+
+[Install]
+WantedBy=timers.target

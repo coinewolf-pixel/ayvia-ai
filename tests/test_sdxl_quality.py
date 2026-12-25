@@ -87,12 +87,14 @@ def test_art_trigger_buzzwords_are_stripped_from_user_prompts():
         assert "wavy black hair" in low
 
 
-def test_memory_optimizations_and_no_sdxl_lora_stay_in_place():
+def test_memory_optimizations_and_optional_sdxl_lora_stay_in_place():
     assert '"low_cpu_mem_usage": True' in SD_NODE
     assert "pipe.vae.enable_tiling()" in SD_NODE
     assert "pipe.vae.enable_slicing()" in SD_NODE
     assert "enable_attention_slicing" in SD_NODE
     assert "RealVisXL_V4.0_Lightning" in SD_NODE
-    assert "load_lora" not in SD_NODE
+    assert "load_lora_weights" in SD_NODE
+    assert "from_single_file" in SD_NODE
+    assert "falling back to" in SD_NODE
     assert "torch_dtype" in SD_NODE
     assert '"dtype"' in SD_NODE or "'dtype'" in SD_NODE

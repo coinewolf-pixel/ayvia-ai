@@ -1,0 +1,973 @@
+from __future__ import annotations
+"""
+Hugging Face model auto-sync for AYVIA.
+
+Chat: newest .gguf -> local file -> Ollama model.
+Photo: SDXL LoRA / checkpoint .safetensors -> local sd-node manifest.
+
+Uses huggingface_hub when installed, otherwise Hugging Face Hub REST via urllib.
+Unchanged repo SHAs are no-ops: no re-download and no service restart.
+"""
+import fnmatch
+import hashlib
+import json
+import os
+import re
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Iterable
+
+ROOT = Path(__file__).resolve().parent
+HF_API = "https://huggingface.co"
+DEFAULT_REPO = "wolf77771/ayvia-models"
+DEFAULT_CHAT_DIR = "models/hf_sync"
+DEFAULT_IMAGE_DIR = "/home/n-ayvia/ayvia_image_node/hf_models"
+DEFAULT_OLLAMA_NAME = "ayvia-hf-latest"
+DEFAULT_LORA_SCALE = 0.8
+LORA_SIZE_LIMIT = int(1.5 * 1024 * 1024 * 1024)
+QUANT_PREFERENCE = ("Q4_K_M", "Q5_K_M", "Q8_0", "Q4_K_S", "Q5_K_S", "Q6_K", "Q3_K_M")
+USER_AGENT = "ayvia-hf-sync/1.0"
+
+_run_lock = threading.Lock()
+_bg_lock = threading.Lock()
+_bg_thread: threading.Thread | None = None
+_bg_running = False
+_bg_last: dict[str, Any] | None = None
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def _truthy(raw: str | None, default: bool = False) -> bool:
+    if raw is None or str(raw).strip() == "":
+        return default
+    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _in_tests() -> bool:
+    return bool(os.getenv("PYTEST_CURRENT_TEST") or os.getenv("HF_SYNC_TESTING") == "1")
+
+
+def _repo_root() -> Path:
+    env = (os.getenv("AYVIA_AI_DIR") or "").strip()
+    return Path(env) if env else ROOT
+
+
+def load_dotenv_file(path: Path | None = None) -> None:
+    env_path = path or env_file_path()
+    if not env_path.is_file():
+        return
+    try:
+        from dotenv import load_dotenv
+
+        load_dotenv(env_path, override=False)
+        return
+    except Exception:
+        pass
+    for line in env_path.read_text(encoding="utf-8").splitlines():
+        s = line.strip()
+        if not s or s.startswith("#") or "=" not in s:
+            continue
+        key, val = s.split("=", 1)
+        key = key.strip()
+        if key and key not in os.environ:
+            os.environ[key] = val.strip().strip('"').strip("'")
+
+
+def env_file_path() -> Path:
+    raw = (os.getenv("AYVIA_ENV_FILE") or "").strip()
+    if raw:
+        return Path(raw)
+    return _repo_root() / ".env"
+
+
+def state_file_path() -> Path:
+    raw = (os.getenv("HF_SYNC_STATE") or "").strip()
+    if raw:
+        return Path(raw)
+    return _repo_root() / "data" / "hf_sync_state.json"
+
+
+def chat_sync_dir() -> Path:
+    raw = (os.getenv("HF_SYNC_DIR") or DEFAULT_CHAT_DIR).strip() or DEFAULT_CHAT_DIR
+    p = Path(raw)
+    if not p.is_absolute():
+        p = _repo_root() / p
+    return p
+
+
+def image_sync_dir() -> Path:
+    raw = (os.getenv("SD_HF_MODELS_DIR") or DEFAULT_IMAGE_DIR).strip() or DEFAULT_IMAGE_DIR
+    return Path(raw)
+
+
+def hf_token() -> str | None:
+    tok = (os.getenv("HF_TOKEN") or os.getenv("HUGGING_FACE_HUB_TOKEN") or "").strip()
+    return tok or None
+
+
+def unified_repo() -> str:
+    return (os.getenv("HF_MODELS_REPO") or DEFAULT_REPO).strip() or DEFAULT_REPO
+
+
+def chat_repo() -> str:
+    return (os.getenv("HF_CHAT_MODELS_REPO") or "").strip() or unified_repo()
+
+
+def image_repo() -> str:
+    return (os.getenv("HF_IMAGE_MODELS_REPO") or "").strip() or unified_repo()
+
+
+def ollama_model_name(filename: str = "") -> str:
+    raw = (os.getenv("HF_OLLAMA_MODEL_NAME") or DEFAULT_OLLAMA_NAME).strip() or DEFAULT_OLLAMA_NAME
+    if raw.lower() in {"auto", "filename"}:
+        return derive_ollama_name(filename)
+    return raw
+
+
+def derive_ollama_name(filename: str) -> str:
+    stem = Path(filename or "model").stem
+    cleaned = re.sub(r"[^a-zA-Z0-9._-]+", "-", stem).strip("-._").lower()
+    return cleaned or DEFAULT_OLLAMA_NAME
+
+
+def auto_restart_enabled(from_cli: bool = False) -> bool:
+    if _in_tests():
+        return False
+    default = True if from_cli else _truthy(os.getenv("HF_AUTO_RESTART"), True)
+    return _truthy(os.getenv("HF_AUTO_RESTART"), default)
+
+
+@dataclass
+class RepoFile:
+    path: str
+    size: int | None = None
+    sha256: str | None = None
+    kind: str = "other"
+
+    @property
+    def name(self) -> str:
+        return Path(self.path).name
+
+
+@dataclass
+class RepoSnapshot:
+    repo: str
+    sha: str
+    files: list[RepoFile] = field(default_factory=list)
+
+
+def classify_path(path: str, size: int | None = None, siblings: Iterable[str] | None = None) -> str:
+    rel = (path or "").replace("\\", "/").lstrip("/")
+    low = rel.lower()
+    name = Path(rel).name.lower()
+    sibling_set = {s.replace("\\", "/").lstrip("/") for s in (siblings or [])}
+
+    if low.endswith(".gguf"):
+        return "gguf"
+
+    if name == "model_index.json":
+        return "diffusers_index"
+
+    parent = Path(rel).parent
+    while True:
+        parent_s = str(parent).replace("\\", "/")
+        if parent_s == ".":
+            parent_s = ""
+        index_here = f"{parent_s}/model_index.json" if parent_s else "model_index.json"
+        if index_here in sibling_set and name != "model_index.json":
+            return "diffusers_part"
+        if parent_s == "":
+            break
+        parent = parent.parent
+
+    if not low.endswith(".safetensors"):
+        return "other"
+
+    lora_hint = (
+        "/lora/" in f"/{low}"
+        or low.startswith("lora/")
+        or "lora" in name
+        or name.startswith("adapter_")
+        or "locon" in name
+        or "lycoris" in name
+    )
+    if lora_hint:
+        return "lora"
+    if size is not None and size < LORA_SIZE_LIMIT:
+        return "lora"
+    if size is not None and size >= LORA_SIZE_LIMIT:
+        return "sdxl_checkpoint"
+    # Unknown size: treat large-looking checkpoint names as full SDXL, else LoRA-safe default.
+    if any(tok in name for tok in ("sdxl", "checkpoint", "realvis", "juggernaut", "dreamshaper")):
+        return "sdxl_checkpoint"
+    return "lora"
+
+
+def classify_repo_files(files: list[RepoFile]) -> list[RepoFile]:
+    paths = [f.path for f in files]
+    out: list[RepoFile] = []
+    for f in files:
+        kind = classify_path(f.path, f.size, paths)
+        out.append(RepoFile(path=f.path, size=f.size, sha256=f.sha256, kind=kind))
+    return out
+
+
+def pick_gguf(files: list[RepoFile], pattern: str | None = None) -> RepoFile | None:
+    ggufs = [f for f in files if f.kind == "gguf"]
+    if not ggufs:
+        return None
+    pat = (pattern if pattern is not None else os.getenv("HF_CHAT_GGUF_PATTERN") or "").strip()
+    if pat:
+        matched = [f for f in ggufs if fnmatch.fnmatch(f.path, pat) or fnmatch.fnmatch(f.name, pat)]
+        if matched:
+            ggufs = matched
+    def score(item: RepoFile) -> tuple:
+        upper = item.name.upper()
+        pref = len(QUANT_PREFERENCE)
+        for i, q in enumerate(QUANT_PREFERENCE):
+            if q in upper:
+                pref = i
+                break
+        size = item.size or 0
+        return (pref, -size, item.path)
+    return sorted(ggufs, key=score)[0]
+
+
+def pick_lora(files: list[RepoFile]) -> RepoFile | None:
+    loras = [f for f in files if f.kind == "lora"]
+    if not loras:
+        return None
+    def score(item: RepoFile) -> tuple:
+        low = item.path.lower()
+        in_lora_dir = 0 if ("/lora/" in f"/{low}" or low.startswith("lora/")) else 1
+        named = 0 if "lora" in item.name.lower() else 1
+        return (in_lora_dir, named, -(item.size or 0), item.path)
+    return sorted(loras, key=score)[0]
+
+
+def pick_sdxl_checkpoint(files: list[RepoFile]) -> RepoFile | None:
+    ckpts = [f for f in files if f.kind == "sdxl_checkpoint"]
+    if ckpts:
+        return sorted(ckpts, key=lambda f: (-(f.size or 0), f.path))[0]
+    return None
+
+
+def pick_diffusers_root(files: list[RepoFile]) -> str | None:
+    indexes = [f.path for f in files if f.kind == "diffusers_index"]
+    if not indexes:
+        return None
+    # Prefer a nested trained folder over repo root if both exist.
+    indexes = sorted(indexes, key=lambda p: (0 if "/" in p else 1, p))
+    parent = str(Path(indexes[0]).parent).replace("\\", "/")
+    return "" if parent == "." else parent
+
+
+def _auth_headers(token: str | None) -> dict[str, str]:
+    headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
+def _http_json(url: str, token: str | None, timeout: float = 60.0) -> Any:
+    req = urllib.request.Request(url, headers=_auth_headers(token))
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read()
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", "replace")[:400]
+        raise RuntimeError(f"HF HTTP {e.code} for {url}: {body}") from e
+    return json.loads(raw.decode("utf-8"))
+
+
+def _hub_available() -> bool:
+    try:
+        import huggingface_hub  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+class HfClient:
+    """Inspect and download Hugging Face model repos."""
+
+    def __init__(self, token: str | None = None, opener: Callable | None = None):
+        self.token = token if token is not None else hf_token()
+        self.opener = opener  # test hook: opener(url, headers) -> (bytes|file-like, headers)
+
+    def snapshot(self, repo: str) -> RepoSnapshot:
+        if self.opener is None and _hub_available():
+            try:
+                return self._snapshot_hub(repo)
+            except Exception:
+                pass
+        return self._snapshot_rest(repo)
+
+    def _snapshot_hub(self, repo: str) -> RepoSnapshot:
+        from huggingface_hub import HfApi
+
+        api = HfApi(token=self.token)
+        info = api.model_info(repo, files_metadata=True)
+        sha = getattr(info, "sha", None) or ""
+        files: list[RepoFile] = []
+        siblings = getattr(info, "siblings", None) or []
+        for sib in siblings:
+            path = getattr(sib, "rfilename", None) or getattr(sib, "path", None)
+            if not path:
+                continue
+            size = getattr(sib, "size", None)
+            lfs = getattr(sib, "lfs", None)
+            sha256 = None
+            if isinstance(lfs, dict):
+                size = size or lfs.get("size")
+                sha256 = lfs.get("sha256") or lfs.get("oid")
+            elif lfs is not None:
+                size = size or getattr(lfs, "size", None)
+                sha256 = getattr(lfs, "sha256", None)
+            files.append(RepoFile(path=path, size=int(size) if size else None, sha256=sha256))
+        if not files:
+            try:
+                tree = api.list_repo_tree(repo, recursive=True)
+                for item in tree:
+                    path = getattr(item, "path", None)
+                    if not path or getattr(item, "type", "file") == "directory":
+                        continue
+                    size = getattr(item, "size", None)
+                    lfs = getattr(item, "lfs", None)
+                    sha256 = None
+                    if isinstance(lfs, dict):
+                        size = size or lfs.get("size")
+                        sha256 = lfs.get("sha256")
+                    files.append(RepoFile(path=path, size=int(size) if size else None, sha256=sha256))
+            except Exception:
+                pass
+        if not sha:
+            rest = self._snapshot_rest(repo)
+            sha = rest.sha
+            if not files:
+                files = rest.files
+        return RepoSnapshot(repo=repo, sha=sha, files=classify_repo_files(files))
+
+    def _snapshot_rest(self, repo: str) -> RepoSnapshot:
+        quoted = urllib.parse.quote(repo, safe="/")
+        info = self._get_json(f"{HF_API}/api/models/{quoted}")
+        sha = str(info.get("sha") or info.get("oid") or "")
+        files: list[RepoFile] = []
+        siblings = info.get("siblings") or []
+        for sib in siblings:
+            if isinstance(sib, str):
+                files.append(RepoFile(path=sib))
+                continue
+            path = sib.get("rfilename") or sib.get("path")
+            if not path:
+                continue
+            size = sib.get("size")
+            sha256 = None
+            lfs = sib.get("lfs") or {}
+            if isinstance(lfs, dict):
+                size = size or lfs.get("size")
+                sha256 = lfs.get("sha256") or lfs.get("oid")
+            files.append(RepoFile(path=path, size=int(size) if size else None, sha256=sha256))
+        try:
+            rev = sha or "main"
+            tree = self._get_json(
+                f"{HF_API}/api/models/{quoted}/tree/{urllib.parse.quote(rev)}?recursive=true"
+            )
+            if isinstance(tree, list) and tree:
+                by_path = {f.path: f for f in files}
+                merged: list[RepoFile] = []
+                for item in tree:
+                    if not isinstance(item, dict):
+                        continue
+                    if item.get("type") == "directory":
+                        continue
+                    path = item.get("path")
+                    if not path:
+                        continue
+                    prev = by_path.get(path)
+                    size = item.get("size") or (prev.size if prev else None)
+                    sha256 = None
+                    lfs = item.get("lfs") or {}
+                    if isinstance(lfs, dict):
+                        size = size or lfs.get("size")
+                        sha256 = lfs.get("sha256") or lfs.get("oid")
+                    if prev and not sha256:
+                        sha256 = prev.sha256
+                    merged.append(
+                        RepoFile(
+                            path=path,
+                            size=int(size) if size else None,
+                            sha256=sha256,
+                        )
+                    )
+                if merged:
+                    files = merged
+        except Exception:
+            pass
+        if not sha:
+            raise RuntimeError(f"HF repo {repo} returned no commit sha")
+        return RepoSnapshot(repo=repo, sha=sha, files=classify_repo_files(files))
+
+    def _get_json(self, url: str) -> Any:
+        if self.opener is not None:
+            payload, _headers = self.opener(url, _auth_headers(self.token))
+            if isinstance(payload, (bytes, bytearray)):
+                return json.loads(payload.decode("utf-8"))
+            if isinstance(payload, str):
+                return json.loads(payload)
+            return payload
+        return _http_json(url, self.token)
+
+    def download_file(
+        self,
+        repo: str,
+        remote_path: str,
+        dest: Path,
+        revision: str,
+        expected_size: int | None = None,
+        expected_sha256: str | None = None,
+    ) -> Path:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        part = dest.with_name(dest.name + ".part")
+        if part.exists():
+            part.unlink()
+        quoted_repo = urllib.parse.quote(repo, safe="/")
+        quoted_path = urllib.parse.quote(remote_path, safe="/")
+        quoted_rev = urllib.parse.quote(revision or "main")
+        url = f"{HF_API}/{quoted_repo}/resolve/{quoted_rev}/{quoted_path}"
+        headers = {"User-Agent": USER_AGENT}
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+
+        hasher = hashlib.sha256()
+        written = 0
+        etag = None
+        try:
+            if self.opener is not None:
+                payload, resp_headers = self.opener(url, headers)
+                etag = _header_etag(resp_headers)
+                with part.open("wb") as out:
+                    if isinstance(payload, (bytes, bytearray)):
+                        chunks = [payload]
+                    elif hasattr(payload, "read"):
+                        chunks = iter(lambda: payload.read(1024 * 1024), b"")
+                    else:
+                        chunks = [bytes(payload)]
+                    for chunk in chunks:
+                        if not chunk:
+                            continue
+                        out.write(chunk)
+                        hasher.update(chunk)
+                        written += len(chunk)
+            else:
+                req = urllib.request.Request(url, headers=headers)
+                with urllib.request.urlopen(req, timeout=600) as resp:
+                    etag = _header_etag(resp.headers)
+                    with part.open("wb") as out:
+                        while True:
+                            chunk = resp.read(1024 * 1024)
+                            if not chunk:
+                                break
+                            out.write(chunk)
+                            hasher.update(chunk)
+                            written += len(chunk)
+        except Exception:
+            if part.exists():
+                part.unlink()
+            raise
+
+        if written <= 0 or not part.exists() or part.stat().st_size <= 0:
+            if part.exists():
+                part.unlink()
+            raise RuntimeError(f"empty download for {remote_path}")
+        if expected_size and written != int(expected_size) and int(expected_size) > 0:
+            # HF metadata size should match; tolerate missing metadata only.
+            part.unlink()
+            raise RuntimeError(
+                f"size mismatch for {remote_path}: got {written}, expected {expected_size}"
+            )
+        digest = hasher.hexdigest()
+        want = _normalize_sha256(expected_sha256) or _normalize_sha256(etag)
+        if want and digest != want:
+            part.unlink()
+            raise RuntimeError(f"sha256 mismatch for {remote_path}")
+        os.replace(part, dest)
+        return dest
+
+
+def _header_etag(headers: Any) -> str | None:
+    if headers is None:
+        return None
+    raw = None
+    if hasattr(headers, "get"):
+        raw = headers.get("ETag") or headers.get("etag") or headers.get("X-Linked-Etag")
+    if not raw:
+        return None
+    return str(raw).strip().strip('"')
+
+
+def _normalize_sha256(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    s = str(raw).strip().strip('"').lower()
+    if s.startswith("sha256:"):
+        s = s.split(":", 1)[1]
+    if re.fullmatch(r"[0-9a-f]{64}", s):
+        return s
+    return None
+
+
+def load_state(path: Path | None = None) -> dict[str, Any]:
+    p = path or state_file_path()
+    if not p.is_file():
+        return {}
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_state(state: dict[str, Any], path: Path | None = None) -> None:
+    p = path or state_file_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(p.name + ".part")
+    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, p)
+
+
+def update_env_file(updates: dict[str, str], path: Path | None = None) -> Path:
+    env_path = path or env_file_path()
+    env_path.parent.mkdir(parents=True, exist_ok=True)
+    original = env_path.read_text(encoding="utf-8") if env_path.is_file() else ""
+    lines = original.splitlines()
+    seen: set[str] = set()
+    out: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#") and "=" in line:
+            key = line.split("=", 1)[0].strip()
+            if key in updates:
+                out.append(f"{key}={updates[key]}")
+                seen.add(key)
+                continue
+        out.append(line)
+    for key, val in updates.items():
+        if key not in seen:
+            if out and out[-1] != "":
+                out.append("")
+            out.append(f"{key}={val}")
+    text = "\n".join(out)
+    if not text.endswith("\n"):
+        text += "\n"
+    tmp = env_path.with_name(env_path.name + ".part")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, env_path)
+    for key, val in updates.items():
+        os.environ[key] = val
+    return env_path
+
+
+def write_modelfile(gguf_path: Path, dest: Path) -> Path:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(f"FROM {gguf_path.resolve()}\n", encoding="utf-8")
+    return dest
+
+
+def run_ollama_create(model_name: str, modelfile: Path, runner: Callable | None = None) -> None:
+    cmd = ["ollama", "create", model_name, "-f", str(modelfile)]
+    if runner is not None:
+        runner(cmd)
+        return
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or "").strip()[:800]
+        raise RuntimeError(f"ollama create failed ({proc.returncode}): {err}")
+
+
+def restart_service(unit: str, runner: Callable | None = None) -> bool:
+    cmd = ["sudo", "-n", "systemctl", "restart", unit]
+    if runner is not None:
+        runner(cmd)
+        return True
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    if proc.returncode != 0:
+        # Fall back to un-sudo systemctl for root installs.
+        proc2 = subprocess.run(
+            ["systemctl", "restart", unit], capture_output=True, text=True, timeout=120
+        )
+        if proc2.returncode != 0:
+            err = (proc.stderr or proc2.stderr or "").strip()[:400]
+            raise RuntimeError(f"restart {unit} failed: {err}")
+    return True
+
+
+def _local_matches(path: Path, remote: RepoFile) -> bool:
+    if not path.is_file() or path.stat().st_size <= 0:
+        return False
+    if remote.size and path.stat().st_size != int(remote.size):
+        return False
+    return True
+
+
+def _download_repo_file(client: HfClient, snap: RepoSnapshot, remote: RepoFile, dest: Path) -> Path:
+    if _local_matches(dest, remote):
+        return dest
+    return client.download_file(
+        snap.repo,
+        remote.path,
+        dest,
+        revision=snap.sha,
+        expected_size=remote.size,
+        expected_sha256=remote.sha256,
+    )
+
+
+def _download_diffusers_tree(
+    client: HfClient, snap: RepoSnapshot, root: str, dest_dir: Path
+) -> Path:
+    prefix = (root.rstrip("/") + "/") if root else ""
+    wanted = [
+        f
+        for f in snap.files
+        if f.path == f"{root}/model_index.json" or (root == "" and f.path == "model_index.json")
+        or (prefix and f.path.startswith(prefix))
+        or (root == "" and f.kind in {"diffusers_index", "diffusers_part"})
+    ]
+    if root == "":
+        wanted = [f for f in snap.files if f.kind in {"diffusers_index", "diffusers_part"} or "/" not in f.path]
+        wanted = [f for f in wanted if f.kind != "gguf" and f.kind != "lora"]
+    if not wanted:
+        raise RuntimeError(f"diffusers tree {root or '.'} has no files")
+    for remote in wanted:
+        rel = remote.path[len(prefix) :] if prefix and remote.path.startswith(prefix) else remote.path
+        _download_repo_file(client, snap, remote, dest_dir / rel)
+    index = dest_dir / "model_index.json"
+    if not index.is_file():
+        raise RuntimeError(f"diffusers download missing model_index.json in {dest_dir}")
+    return dest_dir
+
+
+def _read_trigger(image_dir: Path) -> str:
+    env = (os.getenv("SD_LORA_TRIGGER") or "").strip()
+    if env:
+        return env
+    for name in ("lora_trigger.txt", "trigger.txt", "SD_LORA_TRIGGER.txt"):
+        p = image_dir / name
+        if p.is_file():
+            text = p.read_text(encoding="utf-8").strip()
+            if text:
+                return text.splitlines()[0].strip()
+    return ""
+
+
+def write_image_manifest(image_dir: Path, payload: dict[str, Any]) -> Path:
+    image_dir.mkdir(parents=True, exist_ok=True)
+    path = image_dir / "active_image_model.json"
+    tmp = path.with_name(path.name + ".part")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+    return path
+
+
+def public_status() -> dict[str, Any]:
+    state = load_state()
+    with _bg_lock:
+        running = _bg_running
+        last_bg = _bg_last
+    return {
+        "ok": True,
+        "running": running,
+        "chat_repo": chat_repo(),
+        "image_repo": image_repo(),
+        "hf_token_set": bool(hf_token()),
+        "chat_dir": str(chat_sync_dir()),
+        "image_dir": str(image_sync_dir()),
+        "ollama_model": ollama_model_name(),
+        "state": state,
+        "last_background": last_bg,
+    }
+
+
+def run_sync(
+    *,
+    from_cli: bool = False,
+    client: HfClient | None = None,
+    ollama_runner: Callable | None = None,
+    restart_runner: Callable | None = None,
+) -> dict[str, Any]:
+    load_dotenv_file()
+    started = time.time()
+    result: dict[str, Any] = {
+        "ok": True,
+        "noop": False,
+        "chat_updated": False,
+        "image_updated": False,
+        "restarted": [],
+        "skipped_chat": False,
+        "skipped_image": False,
+        "errors": [],
+    }
+    with _run_lock:
+        state = load_state()
+        hf = client or HfClient()
+        chat_changed = False
+        image_changed = False
+        try:
+            chat_changed = _sync_chat(hf, state, result, ollama_runner=ollama_runner)
+        except Exception as e:
+            result["ok"] = False
+            result["errors"].append(f"chat: {type(e).__name__}: {e}")
+            state["last_error"] = result["errors"][-1]
+        try:
+            image_changed = _sync_image(hf, state, result)
+        except Exception as e:
+            result["ok"] = False
+            result["errors"].append(f"image: {type(e).__name__}: {e}")
+            state["last_error"] = result["errors"][-1]
+
+        result["chat_updated"] = chat_changed
+        result["image_updated"] = image_changed
+        result["noop"] = (not chat_changed) and (not image_changed) and result["ok"]
+        state["last_run_at"] = _now_iso()
+        state["last_result"] = "error" if not result["ok"] else ("noop" if result["noop"] else "updated")
+        if result["ok"]:
+            state["last_error"] = None
+        save_state(state)
+
+        if auto_restart_enabled(from_cli=from_cli):
+            try:
+                if chat_changed:
+                    restart_service("ayvia-ai", runner=restart_runner)
+                    result["restarted"].append("ayvia-ai")
+                if image_changed:
+                    restart_service("ayvia-sd-node", runner=restart_runner)
+                    result["restarted"].append("ayvia-sd-node")
+            except Exception as e:
+                result["ok"] = False
+                result["errors"].append(f"restart: {type(e).__name__}: {e}")
+                state["last_error"] = result["errors"][-1]
+                save_state(state)
+
+        result["elapsed_sec"] = round(time.time() - started, 3)
+        result["state"] = state
+        return result
+
+
+def _sync_chat(
+    client: HfClient,
+    state: dict[str, Any],
+    result: dict[str, Any],
+    ollama_runner: Callable | None = None,
+) -> bool:
+    repo = chat_repo()
+    snap = client.snapshot(repo)
+    gguf = pick_gguf(snap.files)
+    chat_state = dict(state.get("chat") or {})
+    result["chat_repo"] = repo
+    result["chat_sha"] = snap.sha
+    if gguf is None:
+        result["skipped_chat"] = True
+        result["chat_reason"] = "no .gguf in repo; active Ollama model left untouched"
+        chat_state.update({"repo": repo, "sha": snap.sha, "gguf": None, "checked_at": _now_iso()})
+        state["chat"] = chat_state
+        return False
+
+    dest_dir = chat_sync_dir()
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest = dest_dir / Path(gguf.path).name
+    same = (
+        chat_state.get("repo") == repo
+        and chat_state.get("sha") == snap.sha
+        and chat_state.get("filename") == gguf.path
+        and _local_matches(dest, gguf)
+        and chat_state.get("ollama_model")
+    )
+    if same:
+        result["chat_reason"] = "unchanged sha"
+        chat_state["checked_at"] = _now_iso()
+        state["chat"] = chat_state
+        return False
+
+    _download_repo_file(client, snap, gguf, dest)
+    model_name = ollama_model_name(gguf.name)
+    modelfile = write_modelfile(dest, dest_dir / "Modelfile")
+    run_ollama_create(model_name, modelfile, runner=ollama_runner)
+    update_env_file(
+        {
+            "AYVIA_MODEL": model_name,
+            "OLLAMA_MODEL": model_name,
+            "NSFW_MODEL": model_name,
+        }
+    )
+    chat_state = {
+        "repo": repo,
+        "sha": snap.sha,
+        "filename": gguf.path,
+        "local_path": str(dest),
+        "size": dest.stat().st_size,
+        "ollama_model": model_name,
+        "modelfile": str(modelfile),
+        "synced_at": _now_iso(),
+        "checked_at": _now_iso(),
+    }
+    state["chat"] = chat_state
+    result["chat_file"] = gguf.path
+    result["ollama_model"] = model_name
+    return True
+
+
+def _sync_image(client: HfClient, state: dict[str, Any], result: dict[str, Any]) -> bool:
+    repo = image_repo()
+    snap = client.snapshot(repo)
+    result["image_repo"] = repo
+    result["image_sha"] = snap.sha
+    lora = pick_lora(snap.files)
+    ckpt = pick_sdxl_checkpoint(snap.files)
+    diffusers_root = pick_diffusers_root(snap.files)
+    image_state = dict(state.get("image") or {})
+
+    if lora is None and ckpt is None and not diffusers_root:
+        result["skipped_image"] = True
+        result["image_reason"] = "no SDXL LoRA/checkpoint in repo; sd-node left untouched"
+        image_state.update({"repo": repo, "sha": snap.sha, "checked_at": _now_iso()})
+        state["image"] = image_state
+        return False
+
+    dest_dir = image_sync_dir()
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    lora_path = dest_dir / "lora" / Path(lora.path).name if lora else None
+    ckpt_path = dest_dir / "checkpoints" / Path(ckpt.path).name if ckpt else None
+    diffusers_dir = dest_dir / "diffusers" if diffusers_root is not None else None
+
+    same = (
+        image_state.get("repo") == repo
+        and image_state.get("sha") == snap.sha
+        and image_state.get("lora") == (lora.path if lora else None)
+        and image_state.get("checkpoint") == (ckpt.path if ckpt else None)
+        and image_state.get("diffusers") == diffusers_root
+        and (lora_path is None or _local_matches(lora_path, lora))
+        and (ckpt_path is None or (ckpt is not None and _local_matches(ckpt_path, ckpt)))
+        and (diffusers_dir is None or (diffusers_dir / "model_index.json").is_file())
+    )
+    if same:
+        result["image_reason"] = "unchanged sha"
+        image_state["checked_at"] = _now_iso()
+        state["image"] = image_state
+        return False
+
+    custom_model = None
+    if ckpt is not None and ckpt_path is not None:
+        _download_repo_file(client, snap, ckpt, ckpt_path)
+        custom_model = str(ckpt_path)
+    elif diffusers_root is not None and diffusers_dir is not None:
+        _download_diffusers_tree(client, snap, diffusers_root, diffusers_dir)
+        custom_model = str(diffusers_dir)
+
+    active_lora = None
+    if lora is not None and lora_path is not None:
+        _download_repo_file(client, snap, lora, lora_path)
+        active_lora = str(lora_path)
+
+    trigger = _read_trigger(dest_dir)
+    scale = float(os.getenv("SD_LORA_SCALE") or DEFAULT_LORA_SCALE)
+    manifest = {
+        "custom_model_path": custom_model,
+        "lora_path": active_lora,
+        "lora_scale": scale,
+        "lora_trigger": trigger,
+        "repo": repo,
+        "sha": snap.sha,
+        "lora_file": lora.path if lora else None,
+        "checkpoint_file": ckpt.path if ckpt else None,
+        "diffusers": diffusers_root,
+        "updated_at": _now_iso(),
+    }
+    manifest_path = write_image_manifest(dest_dir, manifest)
+    env_updates = {
+        "SD_LORA_SCALE": str(scale),
+        "SD_HF_MODELS_DIR": str(dest_dir),
+    }
+    if active_lora:
+        env_updates["SD_LORA_PATH"] = active_lora
+    if trigger:
+        env_updates["SD_LORA_TRIGGER"] = trigger
+    if custom_model:
+        env_updates["SD_CUSTOM_MODEL_PATH"] = custom_model
+    update_env_file(env_updates)
+
+    image_state = {
+        "repo": repo,
+        "sha": snap.sha,
+        "lora": lora.path if lora else None,
+        "checkpoint": ckpt.path if ckpt else None,
+        "diffusers": diffusers_root,
+        "lora_path": active_lora,
+        "custom_model_path": custom_model,
+        "manifest": str(manifest_path),
+        "synced_at": _now_iso(),
+        "checked_at": _now_iso(),
+    }
+    state["image"] = image_state
+    result["image_manifest"] = manifest
+    return True
+
+
+def start_background_sync() -> dict[str, Any]:
+    global _bg_thread, _bg_running, _bg_last
+    with _bg_lock:
+        if _bg_running:
+            return {"ok": True, "started": False, "running": True, "detail": "sync already running"}
+        _bg_running = True
+
+    def _worker() -> None:
+        global _bg_running, _bg_last
+        try:
+            _bg_last = run_sync(from_cli=False)
+        except Exception as e:
+            _bg_last = {"ok": False, "errors": [f"{type(e).__name__}: {e}"]}
+        finally:
+            with _bg_lock:
+                _bg_running = False
+
+    t = threading.Thread(target=_worker, name="hf-sync", daemon=True)
+    with _bg_lock:
+        _bg_thread = t
+    t.start()
+    return {"ok": True, "started": True, "running": True}
+
+
+def wait_for_background(timeout: float = 30.0) -> dict[str, Any] | None:
+    t = _bg_thread
+    if t is not None:
+        t.join(timeout=timeout)
+    return _bg_last
+
+
+def reset_for_tests() -> None:
+    global _bg_thread, _bg_running, _bg_last
+    wait_for_background(timeout=2.0)
+    with _bg_lock:
+        _bg_thread = None
+        _bg_running = False
+        _bg_last = None
+
+
+def main(argv: list[str] | None = None) -> int:
+    load_dotenv_file()
+    result = run_sync(from_cli=True)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0 if result.get("ok") else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

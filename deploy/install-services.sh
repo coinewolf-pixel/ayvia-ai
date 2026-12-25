@@ -52,9 +52,20 @@ if [ -f "$DIR/deploy/ayvia-autoupdate.service" ]; then
       "$DIR/deploy/ayvia-autoupdate.service" > /etc/systemd/system/ayvia-autoupdate.service
 fi
 
+if [ -f "$DIR/deploy/ayvia-hf-sync.service" ]; then
+  sed -e "s|/home/ayvia/ayvia-ai|$AYVIA_DIR|g" \
+      -e "s|User=ayvia|User=$USER_NAME|g" \
+      -e "s|Group=ayvia|Group=$USER_NAME|g" \
+      "$DIR/deploy/ayvia-hf-sync.service" > /etc/systemd/system/ayvia-hf-sync.service
+fi
+if [ -f "$DIR/deploy/ayvia-hf-sync.timer" ]; then
+  cp -f "$DIR/deploy/ayvia-hf-sync.timer" /etc/systemd/system/ayvia-hf-sync.timer
+fi
+
 UNITS="ayvia-ai"
 [ -f /etc/systemd/system/ayvia-chain.service ] && UNITS="$UNITS ayvia-chain"
 [ -f /etc/systemd/system/ayvia-autoupdate.service ] && UNITS="$UNITS ayvia-autoupdate"
+[ -f /etc/systemd/system/ayvia-hf-sync.timer ] && UNITS="$UNITS ayvia-hf-sync.timer"
 
 if [ -x "$AYVIA_DIR/ComfyUI/venv/bin/python" ]; then
   sed -e "s|/home/ayvia/ayvia-ai|$AYVIA_DIR|g" \
