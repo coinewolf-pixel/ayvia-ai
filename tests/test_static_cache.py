@@ -1,0 +1,41 @@
+from __future__ import annotations
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def test_studio_assets_are_versioned_and_not_cached(iso_env):
+    import server
+
+    html = (ROOT / "web" / "app.html").read_text(encoding="utf-8")
+    assert 'href="app.css?v=20261225-4"' in html
+    assert 'href="mobile.css?v=20261225-4"' in html
+    assert 'src="app.js?v=20261225-4"' in html
+
+    with TestClient(server.app) as client:
+        page = client.get("/app.html")
+        assert page.status_code == 200
+        assert "no-store" in (page.headers.get("cache-control") or "").lower()
+        assert "app.css?v=20261225-4" in page.text
+        assert "app.js?v=20261225-4" in page.text
+
+        css = client.get("/app.css")
+        assert css.status_code == 200
+        cache = (css.headers.get("cache-control") or "").lower()
+        assert "no-cache" in cache
+        assert "must-revalidate" in cache
+        assert "text/css" in (css.headers.get("content-type") or "")
+
+        mobile = client.get("/mobile.css")
+        assert mobile.status_code == 200
+        mcache = (mobile.headers.get("cache-control") or "").lower()
+        assert "no-cache" in mcache
+        assert "must-revalidate" in mcache
+
+        js = client.get("/app.js?v=20261225-4")
+        assert js.status_code == 200
+        jcache = (js.headers.get("cache-control") or "").lower()
+        assert "no-cache" in jcache
+        assert "must-revalidate" in jcache

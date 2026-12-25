@@ -30,6 +30,7 @@
   let taskTimer = null;
   let healthTimer = null;
   let lastPrompt = "";
+  let editMode = false;
   let audioEl = null;
   const blobCache = new Map();
   const TYP = '<span class="typing"><span></span><span></span><span></span></span>';
@@ -280,6 +281,7 @@
     ed.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 20h9M16.5 3.5a2 2 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>';
     ed.onclick = () => {
       pendingImg = src;
+      editMode = true;
       showPreview();
       $("input").placeholder = "Опишите, что изменить на фото…";
       $("input").focus();
@@ -430,16 +432,79 @@
     closeDrawers();
   }
 
-  async function waitTask(taskId, bubbleEl) {
-    for (let i = 0; i < 240; i++) {
-      const { data } = await api("/tasks/" + encodeURIComponent(userId()) + "/" + encodeURIComponent(taskId), { headers: authH() });
-      const t = (data && data.task) || {};
-      if (t.status === "done") return t;
-      if (t.status === "failed") throw new Error(t.error || "задача завершилась с ошибкой");
-      if (bubbleEl) bubbleEl.innerHTML = TYP + " " + esc(t.status || "queued") + "…";
-      await new Promise((res) => setTimeout(res, 2500));
+  function taskFailed(status) {
+    return status === "failed" || status === "error";
+  }
+  function progressLabel(kind, status) {
+    const st = status || "queued";
+    if (kind === "image_edit" || kind === "edit") {
+      if (st === "running") return "редактирую фото…";
+      return "фото в очереди на правку…";
+    }
+    if (kind === "image") {
+      if (st === "running") return "рисую фото…";
+      return "фото в очереди…";
+    }
+    return (st === "running" ? "выполняется" : "в очереди") + "…";
+  }
+  async function waitTask(taskId, bubbleEl, kind) {
+    let misses = 0;
+    for (let i = 0; i < 300; i++) {
+      let t = null;
+      try {
+        const { r, data } = await api("/tasks/" + encodeURIComponent(userId()) + "/" + encodeURIComponent(taskId), { headers: authH() });
+        if (!r.ok) {
+          if (r.status === 404) throw new Error((data && data.detail) || "задача не найдена");
+          misses += 1;
+          if (misses > 8) throw new Error((data && data.detail) || "не удалось проверить статус задачи");
+        } else {
+          misses = 0;
+          t = (data && data.task) || {};
+        }
+      } catch (e) {
+        if (e && /задача не найдена|не удалось проверить статус/i.test(String(e.message || e))) throw e;
+        misses += 1;
+        if (misses > 8) throw e;
+      }
+      if (t) {
+        if (t.status === "done") return t;
+        if (taskFailed(t.status)) throw new Error(t.error || "задача завершилась с ошибкой");
+        if (bubbleEl) bubbleEl.innerHTML = TYP + " " + esc(progressLabel(kind || t.kind, t.status));
+        loadTasks();
+      }
+      await new Promise((res) => setTimeout(res, 2000));
     }
     throw new Error("задача не завершилась вовремя");
+  }
+  async function runPhotoTask(path, body, bubbleEl, kind) {
+    const { r, data } = await api(path, {
+      method: "POST", headers: authH(),
+      body: JSON.stringify(body),
+    });
+    if (!r.ok) throw new Error((data && data.detail) || "не удалось поставить задачу");
+    const taskId = data.task_id || (data.task && data.task.id);
+    if (!taskId) throw new Error("сервер не вернул task_id");
+    if (data.session_id) chatId = data.session_id;
+    bubbleEl.innerHTML = TYP + " " + esc(progressLabel(kind, "queued"));
+    startTaskPoll();
+    loadTasks();
+    const done = await waitTask(taskId, bubbleEl, kind);
+    if (done.session_id) chatId = done.session_id;
+    loadTasks();
+    return done;
+  }
+  function isDescribePhoto(text) {
+    return /(опиши|что\s+(на|изображ)|describe|what('s| is)\s+(on|in)|анализ\s+фото|кто\s+(на|это)|где\s+на\s+фото)/i.test(text || "");
+  }
+  function shouldEditPhoto(text) {
+    const t = (text || "").trim();
+    if (!t) return !!editMode;
+    if (isDescribePhoto(t)) return false;
+    if (editMode) return true;
+    if (/(измен|помен|замен|добав|убер|перекрас|сделай|фон|edit|удали|надень|надет|очки|шапк|achki|ochki|naden|nadet|shapku|glasses|wear|put on|remove|\badd\b)/i.test(t)) return true;
+    if (/[?？]$/.test(t)) return false;
+    if (/^(что|как|кто|где|зачем|почему|why|what|how|who)\b/i.test(t)) return false;
+    return true;
   }
   async function fetchT(url, opts, ms) {
     const ac = new AbortController();
@@ -448,7 +513,7 @@
     finally { clearTimeout(id); }
   }
   function payloadBase() {
-    return { session_id: chatId, bot_id: currentBotId, photo_model_id: currentModelId, background: true };
+    return { session_id: chatId, chat_id: chatId, bot_id: currentBotId, photo_model_id: currentModelId, background: true };
   }
 
   function showImage(b, d) {
@@ -562,21 +627,29 @@
         return browseSite(um[0], text);
       }
     }
-    if (img && /(измен|помен|замен|добав|убер|перекрас|сделай (светл|тёмн|темн|больш|меньш)|фон|edit|удали)/i.test(text)) {
+    if (img && shouldEditPhoto(text)) {
       const b = bubble("ai", "");
-      b.innerHTML = TYP + " меняю фото…";
+      b.innerHTML = TYP + " ставлю правку фото в очередь…";
       try {
         await ensureSession();
-        const r = await fetchT(API + "/edit", {
-          method: "POST", headers: authH(),
-          body: JSON.stringify({ image: img, instruction: text, session_id: chatId, photo_model_id: currentModelId }),
-        }, 620000);
-        const d = await r.json();
-        if (!r.ok) b.innerHTML = '<span class="err">Ошибка: ' + esc(d.detail || "не вышло изменить фото") + "</span>";
-        else showImage(b, d);
+        const done = await runPhotoTask("/api/image/edit", {
+          image: img,
+          instruction: text || "улучши фото",
+          session_id: chatId,
+          chat_id: chatId,
+          bot_id: currentBotId,
+          photo_model_id: currentModelId,
+          background: true,
+        }, b, "image_edit");
+        const res = done.result || {};
+        if (res.image_b64 || res.url) showImage(b, res);
+        else b.innerHTML = '<span class="err">Ошибка: сервер не вернул изображение</span>';
+        refreshHist();
       } catch (e) {
         b.innerHTML = '<span class="err">Ошибка: ' + esc((e && e.message) || "не удалось изменить фото") + "</span>";
+        loadTasks();
       }
+      editMode = false;
       return;
     }
     if (img) {
@@ -641,10 +714,11 @@
         if (spoken) { speak(a); spoken = false; }
       } else if (t === "task") {
         const taskId = d.task_id || (d.task && d.task.id);
-        b.textContent = "Задача " + taskId + " выполняется в фоне…";
+        const kind = (d.task && d.task.kind) || "";
+        b.innerHTML = TYP + " " + esc(progressLabel(kind, "queued"));
         startTaskPoll(); loadTasks();
         try {
-          const done = await waitTask(taskId, b);
+          const done = await waitTask(taskId, b, kind);
           if (done.session_id) chatId = done.session_id;
           const res = done.result || {};
           if (res.image_b64) showImage(b, res);
@@ -717,9 +791,11 @@
   }
   function clearPreview() {
     pendingImg = null;
+    editMode = false;
     $("preview").classList.remove("on");
     $("preview").innerHTML = "";
     $("file").value = "";
+    $("input").placeholder = currentBot ? ("Сообщение " + (currentBot.name || "боту") + "…") : "Сообщение AYVIA AI…";
   }
   function pickImg(e) {
     const f = e.target.files[0]; if (!f) return;
@@ -1000,7 +1076,7 @@
   }
 
   function taskBucket(t) {
-    if (t.status === "failed") return "failed";
+    if (t.status === "failed" || t.status === "error") return "failed";
     if (t.status === "done") return "done";
     return "queue";
   }
@@ -1009,7 +1085,7 @@
     $("taskCount").textContent = active + " активных";
     $("taskBar").style.width = tasks.length ? Math.round((tasks.filter((t) => t.status === "done").length / tasks.length) * 100) + "%" : "0%";
     const shown = tasks.filter((t) => taskBucket(t) === taskTab);
-    const labels = { queued: "в очереди", running: "выполняется", done: "готово", failed: "ошибка" };
+    const labels = { queued: "в очереди", running: "выполняется", done: "готово", failed: "ошибка", error: "ошибка" };
     $("taskList").innerHTML = shown.map((t) => {
       const title = (t.payload && (t.payload.prompt || t.payload.query || t.payload.topic || t.payload.instruction)) || t.kind;
       return '<div class="task-item" data-task="' + esc(t.id) + '"><b>' + esc(t.kind) +

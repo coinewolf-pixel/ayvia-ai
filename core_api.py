@@ -42,6 +42,7 @@ class TaskIn(BaseModel):
     user_id: str | None = None
     bot_id: str | None = None
     session_id: str | None = None
+    chat_id: str | None = None
     kind: str
     payload: dict = Field(default_factory=dict)
 
@@ -85,6 +86,10 @@ def mount_core(app) -> None:
     @app.on_event("startup")
     def _start_task_worker() -> None:
         tr.start_worker()
+
+    @app.on_event("shutdown")
+    def _stop_task_worker() -> None:
+        tr.stop_worker()
 
 
 def _uid(user: dict, *claimed: str | None) -> str:
@@ -194,11 +199,11 @@ def delete_account_memory(account_id: str, key: str, bot_id: str | None = None, 
     return {"ok": True}
 
 
-@router.post("/tasks")
-def create_task(body: TaskIn, user: dict = Depends(current_user)):
+def _create_task(body: TaskIn, user: dict) -> dict:
     uid = _uid(user, body.account_id, body.user_id)
-    if body.session_id:
-        sess = cp.get_session(body.session_id)
+    sid = (body.session_id or body.chat_id or "").strip() or None
+    if sid:
+        sess = cp.get_session(sid)
         if not sess or sess["account_id"] != uid:
             raise HTTPException(404, "чат не найден")
     if body.bot_id:
@@ -208,13 +213,27 @@ def create_task(body: TaskIn, user: dict = Depends(current_user)):
         except KeyError:
             raise HTTPException(404, "бот не найден")
     try:
-        task = tr.enqueue(uid, body.kind, body.payload, bot_id=body.bot_id, session_id=body.session_id)
+        kind = (body.kind or "").strip().lower()
+        if kind in ("image", "edit", "image_edit"):
+            import bg_tasks
+            task = bg_tasks.enqueue_photo(
+                uid, kind, body.payload, bot_id=body.bot_id, session_id=sid, chat_id=body.chat_id,
+            )
+        else:
+            task = tr.enqueue(uid, body.kind, body.payload, bot_id=body.bot_id, session_id=sid)
     except ValueError as e:
         raise HTTPException(400, str(e))
-    return {"ok": True, "task": task}
+    return {"ok": True, "task": task, "task_id": task.get("id"), "user_id": uid}
+
+
+@router.post("/tasks")
+@router.post("/api/tasks")
+def create_task(body: TaskIn, user: dict = Depends(current_user)):
+    return _create_task(body, user)
 
 
 @router.get("/tasks")
+@router.get("/api/tasks")
 def list_my_tasks(bot_id: str | None = None, limit: int = 40, user: dict = Depends(current_user)):
     return {"tasks": tr.list_tasks(user["id"], limit=limit, bot_id=bot_id)}
 
@@ -230,6 +249,14 @@ def get_account_task(account_id: str, task_id: str, user: dict = Depends(current
     uid = _uid(user, account_id)
     task = tr.get_task(task_id)
     if not task or task["account_id"] != uid:
+        raise HTTPException(404, "задача не найдена")
+    return {"task": task}
+
+
+@router.get("/api/tasks/{task_id}")
+def get_my_task(task_id: str, user: dict = Depends(current_user)):
+    task = tr.get_task(task_id)
+    if not task or task["account_id"] != user["id"]:
         raise HTTPException(404, "задача не найдена")
     return {"task": task}
 
