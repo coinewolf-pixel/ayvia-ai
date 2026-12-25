@@ -81,7 +81,10 @@ def mount_core(app) -> None:
     from auth_api import router as auth_router
     app.include_router(auth_router)
     app.include_router(router)
-    tr.start_worker()
+
+    @app.on_event("startup")
+    def _start_task_worker() -> None:
+        tr.start_worker()
 
 
 def _uid(user: dict, *claimed: str | None) -> str:

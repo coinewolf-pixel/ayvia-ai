@@ -12,7 +12,14 @@ from pathlib import Path
 import core_store as store
 
 _DIR = Path(__file__).resolve().parent
-_REF_ROOT = Path(os.getenv("AYVIA_PHOTO_MODELS_DIR") or (_DIR / "data" / "photo_models"))
+
+
+def _ref_root() -> Path:
+    env = (os.getenv("AYVIA_PHOTO_MODELS_DIR") or "").strip()
+    if env:
+        return Path(env)
+    import core_store as store
+    return store.data_root() / "photo_models"
 
 
 def _safe_account(account_id: str) -> str:
@@ -21,7 +28,7 @@ def _safe_account(account_id: str) -> str:
 
 
 def _ref_dir(account_id: str, model_id: str) -> Path:
-    p = _REF_ROOT / _safe_account(account_id) / model_id
+    p = _ref_root() / _safe_account(account_id) / model_id
     p.mkdir(parents=True, exist_ok=True)
     return p
 

@@ -130,11 +130,37 @@ CREATE INDEX IF NOT EXISTS idx_media_user ON media_files(user_id, created_at);
 """
 
 
+def _writable_dir(path: Path) -> bool:
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        probe = path / ".ayvia_write_probe"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink(missing_ok=True)
+        return True
+    except Exception:
+        return False
+
+
+def data_root() -> Path:
+    """Каталог data/ или /tmp, если checkout только для чтения (CI)."""
+    preferred = _DIR / "data"
+    if _writable_dir(preferred):
+        return preferred
+    fallback = Path(os.getenv("TMPDIR") or "/tmp") / "ayvia-data"
+    fallback.mkdir(parents=True, exist_ok=True)
+    return fallback
+
+
 def db_path() -> Path:
     env = (os.getenv("AYVIA_CORE_DB") or "").strip()
     if env:
         return Path(env)
-    return _DEFAULT_DB
+    if _writable_dir(_DEFAULT_DB.parent):
+        return _DEFAULT_DB
+    # CI/read-only checkouts: keep the process importable, persist under /tmp
+    fallback = Path(os.getenv("TMPDIR") or "/tmp") / "ayvia_core.db"
+    fallback.parent.mkdir(parents=True, exist_ok=True)
+    return fallback
 
 
 def _connect(path: Path) -> sqlite3.Connection:

@@ -323,8 +323,12 @@ def start_worker() -> None:
     if _worker_started:
         return
     _default_executors()
-    store.init()
-    recover_interrupted()
+    try:
+        store.init()
+        recover_interrupted()
+    except Exception as e:
+        print(f"[tasks] store init failed: {e}")
+        return
     _stop.clear()
     _thread = threading.Thread(target=_loop, name="ayvia-task-worker", daemon=True)
     _thread.start()

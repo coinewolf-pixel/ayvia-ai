@@ -8,7 +8,14 @@ from pathlib import Path
 import core_store as store
 
 _DIR = Path(__file__).resolve().parent
-_ROOT = Path(os.getenv("AYVIA_MEDIA_DIR") or (_DIR / "data" / "media"))
+
+
+def _media_root() -> Path:
+    env = (os.getenv("AYVIA_MEDIA_DIR") or "").strip()
+    if env:
+        return Path(env)
+    import core_store as store
+    return store.data_root() / "media"
 
 
 def _safe_uid(user_id: str) -> str:
@@ -35,7 +42,7 @@ def save_b64(
         raise ValueError("пустое медиа")
     mid = store.new_id(16)
     ext = ".jpg" if "jpeg" in (mime or "") else ".png"
-    folder = _ROOT / _safe_uid(user_id)
+    folder = _media_root() / _safe_uid(user_id)
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{mid}{ext}"
     path.write_bytes(data)
