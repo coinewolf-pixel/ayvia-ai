@@ -9,6 +9,8 @@ data/providers.json
 data/voices/
 *.log
 data/*.jsonl
+data/agent_activity/
+data/agent_screens/
 data/training_dataset.jsonl
 data/*.db
 data/*.db-wal

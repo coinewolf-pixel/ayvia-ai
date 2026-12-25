@@ -248,9 +248,52 @@ def get_history(account_id: str, bot_id: str, limit: int = 80, user: dict = Depe
     return {"history": bm.recent_history(uid, bot_id, limit=limit)}
 
 
+def _last_bot_user_text(messages: list[dict]) -> str:
+    for m in reversed(messages or []):
+        if m.get("role") == "user" and isinstance(m.get("content"), str):
+            return m["content"]
+    return ""
+
+
 @router.post("/{account_id}/{bot_id}/chat")
 def bot_chat(account_id: str, bot_id: str, body: BotChatIn, user: dict = Depends(current_user)):
     uid = _uid(user, account_id, body.account_id, body.user_id)
+    text = _last_bot_user_text(body.messages)
+    try:
+        bm.get_bot(uid, bot_id)
+    except KeyError:
+        raise HTTPException(404, "бот не найден")
+    from intent import wants_screen_agent, wants_web_search
+    from router import extract_url
+
+    if text and (wants_screen_agent(text) or wants_web_search(text) or extract_url(text)):
+        from autonomous_agent import start_for_user
+
+        started = start_for_user(uid, text)
+        if started.get("ok"):
+            answer = "Запускаю Экран ИИ и выполняю задачу в браузере: " + text
+        else:
+            answer = started.get("error") or "Не удалось запустить Экран ИИ."
+        try:
+            bm.append_history(uid, bot_id, "user", text)
+            bm.append_history(uid, bot_id, "assistant", answer)
+        except Exception:
+            pass
+        try:
+            meta = bm.get_bot(uid, bot_id)
+            voice = meta.get("voice") or "irina"
+        except Exception:
+            voice = "irina"
+        return {
+            "type": "chat",
+            "answer": answer,
+            "bot_id": bot_id,
+            "voice": voice,
+            "user_id": uid,
+            "screen_agent": bool(started.get("ok")),
+            "screen_goal": text,
+            "screen_started": started,
+        }
     try:
         answer = bm.chat_as_bot(uid, bot_id, body.messages)
     except KeyError:

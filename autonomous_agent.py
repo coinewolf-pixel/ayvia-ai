@@ -179,9 +179,13 @@ def _run_loop(user_id: str, goal: str, max_steps: int, continue_run: bool = Fals
             pass
 
 
-@router.post("/agent/auto-run")
-def auto_run(body: AutoRunIn, user: dict = Depends(current_user)):
-    uid = user["id"]
+def start_for_user(
+    user_id: str,
+    goal: str,
+    max_steps: int = 15,
+    continue_run: bool = False,
+) -> dict:
+    uid = user_id
     with _lock:
         st = _state(uid)
         stale = st["running"] and (time.time() - st.get("updated", 0)) > 120
@@ -192,11 +196,16 @@ def auto_run(body: AutoRunIn, user: dict = Depends(current_user)):
             st["running"] = False
     t = threading.Thread(
         target=_run_loop,
-        args=(uid, body.goal, body.max_steps, body.continue_run),
+        args=(uid, goal, max_steps, continue_run),
         daemon=True,
     )
     t.start()
     return {"ok": True, "message": "Агент запущен", "user_id": uid}
+
+
+@router.post("/agent/auto-run")
+def auto_run(body: AutoRunIn, user: dict = Depends(current_user)):
+    return start_for_user(user["id"], body.goal, body.max_steps, body.continue_run)
 
 
 @router.post("/agent/auto-stop")

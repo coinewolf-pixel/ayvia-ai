@@ -679,12 +679,48 @@ def write_image_manifest(image_dir: Path, payload: dict[str, Any]) -> Path:
     return path
 
 
-def public_status() -> dict[str, Any]:
+_PATH_KEYS = {
+    "chat_dir",
+    "image_dir",
+    "local_path",
+    "modelfile",
+    "lora_path",
+    "custom_model_path",
+    "manifest",
+}
+
+
+def _looks_like_fs_path(value: str) -> bool:
+    text = (value or "").strip()
+    if not text:
+        return False
+    if text.startswith("/") or text.startswith("\\\\"):
+        return True
+    return len(text) > 2 and text[1] == ":" and text[0].isalpha()
+
+
+def _sanitize_status_value(value: Any) -> Any:
+    if isinstance(value, dict):
+        out: dict[str, Any] = {}
+        for key, item in value.items():
+            if key in _PATH_KEYS:
+                continue
+            cleaned = _sanitize_status_value(item)
+            if isinstance(cleaned, str) and _looks_like_fs_path(cleaned):
+                continue
+            out[key] = cleaned
+        return out
+    if isinstance(value, list):
+        return [_sanitize_status_value(item) for item in value]
+    return value
+
+
+def public_status(*, include_paths: bool = True) -> dict[str, Any]:
     state = load_state()
     with _bg_lock:
         running = _bg_running
         last_bg = _bg_last
-    return {
+    payload = {
         "ok": True,
         "running": running,
         "chat_repo": chat_repo(),
@@ -696,6 +732,9 @@ def public_status() -> dict[str, Any]:
         "state": state,
         "last_background": last_bg,
     }
+    if include_paths:
+        return payload
+    return _sanitize_status_value(payload)
 
 
 def run_sync(

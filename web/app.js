@@ -226,8 +226,12 @@
     const el = $("creditVal");
     try {
       const { r, data } = await api("/stats");
-      if (!r.ok) { el.textContent = "н/д"; el.title = (data && data.detail) || "сеть недоступна"; return; }
-      el.textContent = String(data.total_credits ?? 0);
+      if (!r.ok || !data || data.chain_available === false || data.total_credits == null) {
+        el.textContent = "н/д";
+        el.title = (data && data.detail) || "ayvia-chain недоступен";
+        return;
+      }
+      el.textContent = String(data.total_credits);
       el.title = "участников: " + (data.participants || 0);
     } catch (e) {
       el.textContent = "н/д";
@@ -744,7 +748,7 @@
     bubble("me", text, img);
     inp.value = ""; grow(inp); clearPreview();
 
-    if (!img) {
+    if (!img && !currentBotId) {
       const um = text.match(/(https?:\/\/[^\s]+|[a-zA-Zа-яёА-ЯЁ0-9-]+\.(?:am|com|net|org|ru|io|ai|co|me|dev|app|site|online|store|shop|info|biz)[^\s]*)/i);
       if (um && /(скрин|screenshot|scrin|открой|otkroy|изуч|izuch|посмотри сайт|zaydi|зайди)/i.test(text)) {
         return browseSite(um[0], text);
@@ -830,6 +834,9 @@
       }
       const t = d.type || "chat";
       if (d.voice) applyVoiceState(d);
+      if (d.screen_agent && window.ayviaOpenScreenAgent) {
+        window.ayviaOpenScreenAgent(d.screen_goal || text);
+      }
       if (t === "chat") {
         const a = d.answer || "Пустой ответ.";
         b.textContent = a;

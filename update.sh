@@ -7,6 +7,20 @@ git fetch --quiet origin main
 BEFORE=$(git rev-parse HEAD 2>/dev/null || echo none)
 AFTER=$(git rev-parse origin/main)
 
+sync_sd_node() {
+  local src="$(pwd)/image_node/sd_node.py"
+  local dest="/home/n-ayvia/ayvia_image_node/sd_node.py"
+  if [ -f "$dest" ] && [ -f "$src" ] && ! cmp -s "$src" "$dest"; then
+    local ts
+    ts=$(date +%Y%m%d-%H%M%S)
+    cp -a "$dest" "${dest}.bak.${ts}"
+    cp -f "$src" "$dest"
+    echo "[ayvia-ai] sd_node.py синхронизирован (бэкап ${dest}.bak.${ts})"
+    sudo -n systemctl restart ayvia-sd-node 2>/dev/null \
+      || echo "[ayvia-ai] нужен sudo: sudo systemctl restart ayvia-sd-node"
+  fi
+}
+
 if [ "$BEFORE" != "$AFTER" ]; then
   echo "[ayvia-ai] обновление $AFTER — разворачиваю (reset --hard origin/main)…"
   git reset --hard -q origin/main
@@ -23,3 +37,5 @@ if [ "$BEFORE" != "$AFTER" ]; then
 else
   echo "[ayvia-ai] обновлений нет."
 fi
+
+sync_sd_node

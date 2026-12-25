@@ -62,6 +62,9 @@ def test_default_prompts_prefer_raw_dslr_photography():
     assert "soft natural daylight" in SD_NODE
     assert "subtle natural freckles" not in SD_NODE
     assert "extra limbs, extra legs, extra arms, detached limb" in SD_NODE
+    assert "deformed mouth" in SD_NODE
+    assert "bad teeth" in SD_NODE
+    assert "pixelated" in SD_NODE
     assert "oil painting, painterly, illustration, cgi, 3d render, plastic skin" in SD_NODE
     assert "float32" in SD_NODE
     media_py = (ROOT / "media.py").read_text(encoding="utf-8")

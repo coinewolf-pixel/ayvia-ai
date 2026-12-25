@@ -127,6 +127,14 @@
 
   window.ayviaResetScreen = resetScreen;
 
+  window.ayviaOpenScreenAgent = function (goal) {
+    build();
+    const panel = el("ayvia-screen-panel");
+    if (panel) panel.style.display = "flex";
+    if (goal && el("ayvia-a-goal")) el("ayvia-a-goal").value = String(goal);
+    startPoll();
+  };
+
   function escapeHtml(s) {
     return (s || "").replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
   }

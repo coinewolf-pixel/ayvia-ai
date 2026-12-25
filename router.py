@@ -84,6 +84,12 @@ _RE_SEARCH = re.compile(
     r"\b(poisk|poishi|poisch|zagugli|gugli|pogugli|novosti|pogoda)\b"
     r"|погугл|поиск в |новост|погода|в интернете|курс доллара", re.I)
 _RE_SLIDES = re.compile(r"\b(prezentac|slayd|slide)", re.I)
+_RE_TOOL_HINT = re.compile(
+    r"\b(open|browse|visit|goto|download|search|google|youtube|github|commit|"
+    r"draw|paint|render|generate|code|script|slide|slides|"
+    r"открой|зайди|скачай|нарисуй|поиск|гитхаб|презентац)\b",
+    re.I,
+)
 
 _RE_BIG = re.compile(
     r"\b(crm|erp|saas|bot|бот|sistem|систем|platform|платформ|marketplace|"
@@ -171,6 +177,10 @@ def classify(text: str) -> str:
         return "code"
     if looks_like_image_prompt(t):
         return "image"
+    # Plain chat must not wait on a second Ollama classify call.
+    if t.endswith(("?", "？")) or _RE_QUESTION.search(low) or not _RE_TOOL_HINT.search(low):
+        _classify_cache[low] = (time.time(), "chat")
+        return "chat"
     now = time.time()
     hit = _classify_cache.get(low)
     if hit and now - hit[0] < _CLASSIFY_TTL:
