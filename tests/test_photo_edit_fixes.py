@@ -81,8 +81,8 @@ def test_edit_image_sends_english_glasses_prompt_and_stronger_denoise(iso_env, m
     assert "naden" not in prompt
     assert "same face" in prompt or "same person" in prompt
     assert float(payload.get("denoise") or 0) >= 0.58
-    assert 4 <= int(payload.get("steps") or 0) <= 6
-    assert 1.0 <= float(payload.get("cfg") or 0) <= 2.0
+    assert 4 <= int(payload.get("steps") or 0) <= 8
+    assert 1.0 <= float(payload.get("cfg") or 0) <= 2.5
 
 
 def test_generate_translates_translit_before_sd_node(iso_env, monkeypatch):

@@ -38,8 +38,8 @@ def test_generate_uses_sd_node_only(iso_env, monkeypatch):
     assert out["engine"] == "sd-node-7860"
     assert out["image_b64"]
     assert calls and calls[0]["json"]["seed"] == 99
-    assert 4 <= int(calls[0]["json"]["steps"]) <= 6
-    assert 1.0 <= float(calls[0]["json"]["cfg"]) <= 2.0
+    assert 4 <= int(calls[0]["json"]["steps"]) <= 8
+    assert 1.0 <= float(calls[0]["json"]["cfg"]) <= 2.5
     assert float(calls[0]["timeout"]) >= 600
 
 

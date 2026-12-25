@@ -222,16 +222,16 @@ def edit_image(
 
 def _lightning_steps() -> int:
     try:
-        return max(4, min(6, int(os.getenv("SD_STEPS", "6"))))
+        return max(4, min(8, int(os.getenv("SD_STEPS", "8"))))
     except Exception:
-        return 6
+        return 8
 
 
 def _lightning_cfg() -> float:
     try:
-        return max(1.0, min(2.0, float(os.getenv("SD_CFG", "1.5"))))
+        return max(1.0, min(2.5, float(os.getenv("SD_CFG", "1.8"))))
     except Exception:
-        return 1.5
+        return 1.8
 
 
 def _try_sd_node(eng: str, seed: int | None = None) -> dict | None:
