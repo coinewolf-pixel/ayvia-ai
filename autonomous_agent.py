@@ -1,35 +1,46 @@
 from __future__ import annotations
 """
 Ayvia Autonomous Agent — цикл Reason -> Act -> Observe в Playwright.
+Состояние, логи и браузер строго per authenticated user_id.
 """
-import base64
 import json
 import os
 import re
 import threading
 import time
-from pathlib import Path
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
-router = APIRouter()
-SCREEN_PATH = Path("data/agent_screen.jpg")
-SCREEN_PATH.parent.mkdir(parents=True, exist_ok=True)
-ACTIVITY_PATH = Path("data/agent_activity.jsonl")
+from auth_api import current_user
+from browser_sessions import activity_path
 
-AGENT_STATE: dict = {
-    "running": False,
-    "goal": "",
-    "step": 0,
-    "max_steps": 15,
-    "logs": [],
-    "final_answer": "",
-    "stop_requested": False,
-    "updated": 0.0,
-    "needs_more": False,
-}
+router = APIRouter()
+
+_states: dict[str, dict] = {}
 _lock = threading.Lock()
+
+
+def _blank_state() -> dict:
+    return {
+        "running": False,
+        "goal": "",
+        "step": 0,
+        "max_steps": 15,
+        "logs": [],
+        "final_answer": "",
+        "stop_requested": False,
+        "updated": 0.0,
+        "needs_more": False,
+    }
+
+
+def _state(user_id: str) -> dict:
+    st = _states.get(user_id)
+    if st is None:
+        st = _blank_state()
+        _states[user_id] = st
+    return st
 
 
 class AutoRunIn(BaseModel):
@@ -38,23 +49,23 @@ class AutoRunIn(BaseModel):
     continue_run: bool = False
 
 
-def _run_loop(goal: str, max_steps: int, continue_run: bool = False):
-    """Агент работает на ОБЩЕМ браузере (manual_browser): тот же экран, что видит
-    пользователь, поэтому он может вмешаться руками (клик по экрану) в любой момент."""
-    global AGENT_STATE
+def _run_loop(user_id: str, goal: str, max_steps: int, continue_run: bool = False):
+    """Агент работает в браузере этого пользователя: тот же экран, что видит он сам."""
     try:
         from ai_backend import chat
         import manual_browser as mb
     except Exception as e:
         with _lock:
-            AGENT_STATE["running"] = False
-            AGENT_STATE["final_answer"] = f"Ошибка инициализации: {e}"
+            st = _state(user_id)
+            st["running"] = False
+            st["final_answer"] = f"Ошибка инициализации: {e}"
         return
 
     with _lock:
-        AGENT_STATE.update({
+        st = _state(user_id)
+        st.update({
             "running": True, "goal": goal, "step": 0, "max_steps": max_steps,
-            "logs": AGENT_STATE["logs"] if continue_run else [],
+            "logs": st["logs"] if continue_run else [],
             "final_answer": "", "stop_requested": False,
             "updated": time.time(), "needs_more": False,
         })
@@ -63,25 +74,26 @@ def _run_loop(goal: str, max_steps: int, continue_run: bool = False):
     started = time.time()
     try:
         if not continue_run:
-            try:  # стартуем сразу с нужного сайта из задачи (list.am, youtube и т.п.)
+            try:
                 from live_browser import _resolve_target
                 start_url = _resolve_target(goal)[0]
             except Exception:
                 start_url = "https://www.google.com"
-            r = mb._do("open", url=start_url)
+            r = mb.do_for_user(user_id, "open", url=start_url)
             if not r.get("ok"):
                 with _lock:
-                    AGENT_STATE["final_answer"] = "Не удалось открыть браузер: " + str(r.get("error", ""))
+                    _state(user_id)["final_answer"] = "Не удалось открыть браузер: " + str(r.get("error", ""))
                 raise RuntimeError("browser open failed")
 
         for step in range(1, max_steps + 1):
             with _lock:
-                if AGENT_STATE["stop_requested"]:
+                st = _state(user_id)
+                if st["stop_requested"]:
                     break
-                AGENT_STATE["step"] = step
-                AGENT_STATE["updated"] = time.time()
+                st["step"] = step
+                st["updated"] = time.time()
 
-            scan = mb._do("scan")
+            scan = mb.do_for_user(user_id, "scan")
             page_text = scan.get("text", "") or ""
             els = scan.get("elements", []) or []
             url_now = scan.get("url", "") or ""
@@ -119,81 +131,97 @@ def _run_loop(goal: str, max_steps: int, continue_run: bool = False):
                 act = {"action": "done", "thought": "parse error"}
 
             with _lock:
-                AGENT_STATE["logs"].append(f"Шаг {step}: {act.get('thought', '')}")
+                _state(user_id)["logs"].append(f"Шаг {step}: {act.get('thought', '')}")
 
             action = act.get("action", "done")
             if action == "done":
                 with _lock:
-                    AGENT_STATE["final_answer"] = act.get("answer") or "Задача выполнена."
+                    _state(user_id)["final_answer"] = act.get("answer") or "Задача выполнена."
                 break
 
             try:
                 if action == "goto" and act.get("url"):
-                    mb._do("open", url=act["url"])
+                    mb.do_for_user(user_id, "open", url=act["url"])
                 elif action == "click" and act.get("id") is not None:
-                    mb._do("click_id", id=act["id"])
+                    mb.do_for_user(user_id, "click_id", id=act["id"])
                 elif action == "type" and act.get("id") is not None:
-                    mb._do("type_id", id=act["id"], text=act.get("text", ""), enter=bool(act.get("enter")))
+                    mb.do_for_user(user_id, "type_id", id=act["id"], text=act.get("text", ""), enter=bool(act.get("enter")))
                 elif action == "scroll":
-                    mb._do("scroll", dy=700)
+                    mb.do_for_user(user_id, "scroll", dy=700)
             except Exception as e:
                 with _lock:
-                    AGENT_STATE["logs"].append(f"Ошибка действия: {e}")
+                    _state(user_id)["logs"].append(f"Ошибка действия: {e}")
         else:
             with _lock:
-                if not AGENT_STATE["final_answer"]:
-                    AGENT_STATE["final_answer"] = ("Достигнут лимит шагов — задача ещё не закончена. "
-                                                   "Нажми «Продолжить», чтобы агент шёл дальше.")
-                    AGENT_STATE["needs_more"] = True
+                st = _state(user_id)
+                if not st["final_answer"]:
+                    st["final_answer"] = ("Достигнут лимит шагов — задача ещё не закончена. "
+                                          "Нажми «Продолжить», чтобы агент шёл дальше.")
+                    st["needs_more"] = True
     except Exception as e:
         with _lock:
-            if not AGENT_STATE["final_answer"]:
-                AGENT_STATE["final_answer"] = f"Ошибка агента: {e}"
+            st = _state(user_id)
+            if not st["final_answer"]:
+                st["final_answer"] = f"Ошибка агента: {e}"
     finally:
         with _lock:
-            AGENT_STATE["running"] = False
-            final = AGENT_STATE.get("final_answer", "")
-            steps_done = AGENT_STATE.get("step", 0)
-        try:  # сохраняем активность: что делал агент и какие сайты открывал
-            with ACTIVITY_PATH.open("a", encoding="utf-8") as f:
+            st = _state(user_id)
+            st["running"] = False
+            final = st.get("final_answer", "")
+            steps_done = st.get("step", 0)
+        try:
+            path = activity_path(user_id)
+            with path.open("a", encoding="utf-8") as f:
                 f.write(json.dumps({"goal": goal, "steps": steps_done,
                                     "urls": visited[-20:], "final_answer": final,
-                                    "ts": started}, ensure_ascii=False) + "\n")
+                                    "ts": started, "user_id": user_id}, ensure_ascii=False) + "\n")
         except Exception:
             pass
 
 
 @router.post("/agent/auto-run")
-def auto_run(body: AutoRunIn):
+def auto_run(body: AutoRunIn, user: dict = Depends(current_user)):
+    uid = user["id"]
     with _lock:
-        stale = AGENT_STATE["running"] and (time.time() - AGENT_STATE.get("updated", 0)) > 120
-        if AGENT_STATE["running"] and not stale:
+        st = _state(uid)
+        stale = st["running"] and (time.time() - st.get("updated", 0)) > 120
+        if st["running"] and not stale:
             return {"ok": False, "error": "Агент уже работает"}
         if stale:
-            # прошлый запуск завис (нет прогресса > 2 мин) — просим старый поток завершиться
-            AGENT_STATE["stop_requested"] = True
-            AGENT_STATE["running"] = False
-    t = threading.Thread(target=_run_loop, args=(body.goal, body.max_steps, body.continue_run), daemon=True)
+            st["stop_requested"] = True
+            st["running"] = False
+    t = threading.Thread(
+        target=_run_loop,
+        args=(uid, body.goal, body.max_steps, body.continue_run),
+        daemon=True,
+    )
     t.start()
-    return {"ok": True, "message": "Агент запущен"}
+    return {"ok": True, "message": "Агент запущен", "user_id": uid}
 
 
 @router.post("/agent/auto-stop")
-def auto_stop():
+def auto_stop(user: dict = Depends(current_user)):
     with _lock:
-        AGENT_STATE["stop_requested"] = True
+        _state(user["id"])["stop_requested"] = True
     return {"ok": True}
 
 
 @router.get("/agent/auto-status")
-def auto_status():
+def auto_status(user: dict = Depends(current_user)):
     with _lock:
+        st = _state(user["id"])
         return {
-            "running": AGENT_STATE["running"],
-            "step": AGENT_STATE["step"],
-            "max_steps": AGENT_STATE["max_steps"],
-            "goal": AGENT_STATE["goal"],
-            "logs": AGENT_STATE["logs"][-20:],
-            "final_answer": AGENT_STATE["final_answer"],
-            "needs_more": AGENT_STATE.get("needs_more", False),
+            "running": st["running"],
+            "step": st["step"],
+            "max_steps": st["max_steps"],
+            "goal": st["goal"],
+            "logs": st["logs"][-20:],
+            "final_answer": st["final_answer"],
+            "needs_more": st.get("needs_more", False),
+            "user_id": user["id"],
         }
+
+
+def reset_for_tests() -> None:
+    with _lock:
+        _states.clear()

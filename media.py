@@ -43,26 +43,57 @@ def _guard(text: str) -> None:
         )
 
 
+_ART_TRIGGER_RE = re.compile(
+    r"\b(8k|4k|uhd|hdr|hyper[- ]?realistic|masterpiece|best quality|"
+    r"ultra[- ]detailed|highly detailed|sharp focus|artstation|"
+    r"trending on artstation|unreal engine|octane(?: render)?|digital art)\b",
+    re.I,
+)
+
+
+def _neutralize_photo_prompt(p: str) -> str:
+    t = _ART_TRIGGER_RE.sub(" ", p or "")
+    t = re.sub(r"\s+,", ",", t)
+    t = re.sub(r",\s*,+", ", ", t)
+    t = re.sub(r"\s+", " ", t).strip(" ,")
+    return t
+
+
 def _clean_prompt_flags(p: str) -> str:
     p = re.sub(r"--\w+\s+[\w.:-]+", "", p)
+    p = _neutralize_photo_prompt(p)
     p = re.sub(r"\s+", " ", p).strip()
     return p[:480]
 
 
+def _mostly_english(text: str) -> bool:
+    letters = [c for c in (text or "") if c.isalpha()]
+    if len(letters) < 8:
+        return False
+    latin = sum(1 for c in letters if "a" <= c.lower() <= "z")
+    return (latin / len(letters)) >= 0.85
+
+
 def _enhance_prompt(prompt: str) -> str:
     translated = build_generate_prompt(prompt)
+    # English visual prompts already carry the scene. Skip the LLM rewrite so
+    # Ollama stays free for chat while sd-node is busy, and so "8k/sharp focus"
+    # tags do not push the photo toward a harsh over-sharpened look.
+    if _mostly_english(translated):
+        return _neutralize_photo_prompt(translated)
     try:
         p = chat([{"role": "user", "content": (
             "Запрос на картинку (возможен транслит). Передай смысл ТОЧНО, не смягчай NSFW. "
-            "Добавь качество: photorealistic, highly detailed, natural skin texture, "
-            "correct anatomy, sharp focus, 8k. НЕ добавляй чужое лицо/другого человека. "
+            "Добавь качество: raw DSLR photograph, natural skin pores, sharp individual hair strands, "
+            "natural soft studio lighting. НЕ добавляй 8k, 4k, masterpiece, hyperrealistic, CGI. "
+            "НЕ добавляй чужое лицо/другого человека. "
             "Верни ТОЛЬКО английский промпт, без кавычек.\n\nЗапрос: " + translated
         )}], max_tokens=280, temperature=0.25).strip().strip('"').strip()
         if p and len(p) <= 550 and translation_keeps_request(prompt, p):
-            return p
+            return _neutralize_photo_prompt(p)
     except Exception:
         pass
-    return translated
+    return _neutralize_photo_prompt(translated)
 
 
 def _enhance_edit_prompt(instruction: str) -> str:
@@ -251,7 +282,7 @@ def generate_image(
         seed = int(named["seed"])
     clean_p = _clean_prompt_flags(work)
     translated = build_generate_prompt(clean_p)
-    eng = _clean_prompt_flags(_enhance_prompt(translated)) if enhance else translated
+    eng = _clean_prompt_flags(_enhance_prompt(translated) if enhance else translated)
 
     # Именованная модель с референсом → img2img /edit, иначе txt2img с фикс. seed
     if named and named.get("use_edit") and named.get("reference_b64"):

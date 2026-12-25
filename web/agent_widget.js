@@ -1,7 +1,7 @@
 /* Ayvia — виджет «Экран ИИ»: автономный агент + ручное управление браузером.
    Автономно: /agent/auto-run · /agent/auto-stop · /agent/auto-status
    Вручную: /manual/open · /manual/click · /manual/type · /manual/back
-   Живой экран: /agent/screen (общий для обоих режимов). */
+   Живой экран: /agent/screen (только свой user_id, нужен токен). */
 (function () {
   const VIEW_W = 1366, VIEW_H = 820;
   let poll = null;
@@ -108,13 +108,25 @@
     return (s || "").replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
   }
 
+  function authHeaders(json) {
+    const h = {};
+    if (json) h["Content-Type"] = "application/json";
+    const t = sessionStorage.getItem("ayvia_token") || "";
+    if (t) h.Authorization = "Bearer " + t;
+    return h;
+  }
+
   async function post(url, body) {
     try {
       const r = await fetch(url, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: authHeaders(true),
         body: JSON.stringify(body || {}),
       });
+      if (r.status === 401) {
+        setStatus("Нужна авторизация", "#f87171");
+        return null;
+      }
       const d = await r.json();
       if (d && d.ok === false && d.error) setStatus(d.error, "#f87171");
       await refreshScreen();
@@ -167,7 +179,7 @@
 
   async function refreshScreen() {
     try {
-      const r = await fetch("/agent/screen");
+      const r = await fetch("/agent/screen", { headers: authHeaders(false) });
       const d = await r.json();
       if (d.ok && d.image_b64) {
         const img = el("ayvia-a-img");
@@ -192,7 +204,7 @@
     }
     await refreshScreen();
     try {
-      const r = await fetch("/agent/auto-status");
+      const r = await fetch("/agent/auto-status", { headers: authHeaders(false) });
       const d = await r.json();
       if (d.running) {
         const logs = el("ayvia-a-logs");

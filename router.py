@@ -36,7 +36,49 @@ _RE_GITHUB = re.compile(r"\b(github|гитхаб|коммит|commit|пуш|push
 _RE_CODE = re.compile(r"\b(zip|sajt|sayt|site|lending|landing|prilojen|veb|webapp|skript|script|programm|igr|bot)", re.I)
 _RE_IMG = re.compile(
     r"\b(narisu|kartink|foto|izobrajen|logotip|risunok|sazday|saazday|sdelay|delay|delai|dely|narisuy|нарисуй|создай|картинк|generiuy|generiruy|generir|genereir|sgen|naris)"
-    r"|\bart\b|\bfoto\b", re.I)
+    r"|\bart\b|\bfoto\b|\bфото\b|фотограф|сфотк", re.I)
+_RE_DRAW_VERB = re.compile(
+    r"\b(narisu|narisuy|нарисуй|сгенерир|сгенер|сделай фото|сделать фото|"
+    r"draw|generate|render|paint)\b",
+    re.I,
+)
+_RE_QUESTION = re.compile(
+    r"^(what|why|how|who|when|where|which|whom|whose|"
+    r"is|are|was|were|do|does|did|can|could|should|would|will|"
+    r"tell me|explain|please explain|"
+    r"что|как|кто|где|зачем|почему|когда|какой|какая|какие|каких|"
+    r"расскажи|объясни|подскажи)\b",
+    re.I,
+)
+_RE_NARRATIVE = re.compile(
+    r"\b(i met|i saw|yesterday|my friend|we went|вчера я|я видел|я встретил)\b",
+    re.I,
+)
+_RE_PHOTO_TECH = re.compile(
+    r"\b(8k|4k|uhd|dslr|bokeh|photorealistic|photo-realistic|cinematic|"
+    r"film still|raw photo|shot on|35mm|50mm|85mm|studio lighting|"
+    r"dramatic lighting|side lighting|natural lighting|rim light|"
+    r"golden hour|depth of field|looking at the camera|full[- ]body|"
+    r"full length|close[- ]up|headshot|soft lighting)\b",
+    re.I,
+)
+_RE_SUBJECT = re.compile(
+    r"\b(woman|women|man|men|girl|boy|person|people|lady|guy|model|"
+    r"portrait|face|девушка|девушку|женщина|женщину|мужчина|мужчину|"
+    r"парень|человек|портрет)\b",
+    re.I,
+)
+_RE_APPEARANCE = re.compile(
+    r"\b(hair|skin|eyes|wearing|dressed|outfit|skirt|dress|shirt|"
+    r"pale|blonde|brunette|wavy|curly|tall|slim|leather|"
+    r"волос|кож|глаз|одет|юбк|плать)\b",
+    re.I,
+)
+_RE_POSE = re.compile(
+    r"\b(pose|poses|pozes|poza|pozy|standing|sitting|leaning|looking|"
+    r"pressed|against|raised|wall|позир|поза|позы|стоит|сидит|смотрит)\b",
+    re.I,
+)
 _RE_SEARCH = re.compile(
     r"\b(naydi|naidi|najdi|poisk|poishi|poisch|zagugli|gugli|pogugli|novosti|pogoda)\b"
     r"|\bkurs\b|найди|найти|поищ|погугл|поиск|новост|погода|в интернете|курс доллара", re.I)
@@ -66,6 +108,43 @@ def extract_url(text: str) -> str | None:
     return u if u.startswith(("http://", "https://")) else "https://" + u
 
 
+def looks_like_image_prompt(text: str) -> bool:
+    """English/Russian visual prompts without an explicit 'draw/photo' verb."""
+    t = (text or "").strip()
+    if not t:
+        return False
+    if t.endswith(("?", "？")):
+        return False
+    low = t.lower()
+    if _RE_QUESTION.search(low) or _RE_NARRATIVE.search(low):
+        return False
+    if _RE_IMG.search(low):
+        return True
+    if re.search(r"\b(photo|picture|portrait|image of|photo of|pic of)\b", low):
+        return True
+    words = t.split()
+    if (
+        re.search(r"\b(pose|poses|pozes|poza|pozy|позир|поза|позы)\b", low)
+        and len(words) <= 6
+        and not _RE_CODE.search(low)
+    ):
+        return True
+    commas = t.count(",")
+    subject = bool(_RE_SUBJECT.search(low))
+    appearance = bool(_RE_APPEARANCE.search(low))
+    pose = bool(_RE_POSE.search(low))
+    tech = bool(_RE_PHOTO_TECH.search(low))
+    if commas >= 3 and subject and (appearance or pose or tech):
+        return True
+    if tech and (subject or appearance or pose):
+        return True
+    if subject and appearance and (pose or commas >= 2):
+        return True
+    if subject and pose and (appearance or tech or commas >= 1):
+        return True
+    return False
+
+
 def classify(text: str) -> str:
     t = (text or "").strip()
     if not t:
@@ -78,13 +157,17 @@ def classify(text: str) -> str:
     if "zip" in low:
         return "code"
     if _RE_IMG.search(low):
-        return "image"
+        question = t.endswith(("?", "？")) or bool(_RE_QUESTION.search(low))
+        if not question or _RE_DRAW_VERB.search(low):
+            return "image"
     if _RE_SLIDES.search(low):
         return "slides"
     if _RE_SEARCH.search(low):
         return "search"
     if _RE_CODE.search(low) or is_build_cmd(low) or is_big_project(low):
         return "code"
+    if looks_like_image_prompt(t):
+        return "image"
     now = time.time()
     hit = _classify_cache.get(low)
     if hit and now - hit[0] < _CLASSIFY_TTL:
@@ -96,7 +179,7 @@ def classify(text: str) -> str:
             messages=[{"role": "system", "content": INSTR}, {"role": "user", "content": t}],
             temperature=0,
             max_tokens=6,
-            timeout=20,
+            timeout=8,
         )
         out = (r.choices[0].message.content or "").strip().lower()
         for k in ("browse", "github", "slides", "image", "search", "code", "chat"):

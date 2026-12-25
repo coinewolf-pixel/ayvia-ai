@@ -575,6 +575,27 @@
     try { return await fetch(url, Object.assign({}, opts, { signal: ac.signal })); }
     finally { clearTimeout(id); }
   }
+  async function fetchRetry(url, opts, ms, tries) {
+    const n = tries || 2;
+    let last = null;
+    for (let i = 0; i < n; i++) {
+      try {
+        return await fetchT(url, opts, ms);
+      } catch (e) {
+        last = e;
+        if (i + 1 < n) await new Promise((res) => setTimeout(res, 700));
+      }
+    }
+    throw last;
+  }
+  async function readJsonSafe(r) {
+    try { return await r.json(); }
+    catch (e) { return { detail: r && r.status ? ("HTTP " + r.status) : "сервер вернул пустой ответ" }; }
+  }
+  function netErrText(e) {
+    if (e && e.name === "AbortError") return "Сервер долго не отвечает. Попробуй ещё раз.";
+    return "Не удалось связаться с ИИ. Проверь адрес сервера.";
+  }
   function payloadBase() {
     return { session_id: chatId, chat_id: chatId, bot_id: currentBotId, photo_model_id: currentModelId, background: true };
   }
@@ -729,11 +750,11 @@
       b.innerHTML = TYP;
       try {
         await ensureSession();
-        const r = await fetchT(API + "/chat", {
+        const r = await fetchRetry(API + "/chat", {
           method: "POST", headers: authH(),
           body: JSON.stringify({ messages: historyMsgs, session_id: chatId, bot_id: currentBotId }),
-        }, 180000);
-        const d = await r.json();
+        }, 95000, 2);
+        const d = await readJsonSafe(r);
         if (!r.ok) {
           historyMsgs.pop();
           b.innerHTML = '<span class="err">' + esc((d.detail && /multimodal/i.test(d.detail))
@@ -750,7 +771,7 @@
         historyMsgs.pop();
         b.innerHTML = '<span class="err">' + esc((e && e.name === "AbortError")
           ? "Фото обрабатывается дольше обычного. Попробуй ещё раз."
-          : "Не удалось связаться с ИИ.") + "</span>";
+          : netErrText(e)) + "</span>";
       }
       return;
     }
@@ -760,11 +781,11 @@
     b.innerHTML = TYP;
     try {
       await ensureSession();
-      const r = await fetchT(API + "/assistant", {
+      const r = await fetchRetry(API + "/assistant", {
         method: "POST", headers: authH(),
         body: JSON.stringify(Object.assign({ messages: historyMsgs }, payloadBase())),
-      }, 180000);
-      const d = await r.json();
+      }, 95000, 2);
+      const d = await readJsonSafe(r);
       if (d.session_id) chatId = d.session_id;
       if (!r.ok) {
         historyMsgs.pop();
@@ -814,7 +835,7 @@
       }
     } catch (e) {
       historyMsgs.pop();
-      const errText = "Не удалось связаться с ИИ. Проверь адрес сервера.";
+      const errText = netErrText(e);
       b.innerHTML = '<span class="err">' + errText + "</span>";
       await persistTurn("user", text);
       await persistTurn("assistant", errText);

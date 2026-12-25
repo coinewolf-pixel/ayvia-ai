@@ -5,14 +5,16 @@ Ayvia Memory API + каталог голосов Piper.
 import json
 from pathlib import Path
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
+
+from auth_api import current_user
+from browser_sessions import activity_path
 
 router = APIRouter()
 
 _D = Path("data")
 KN = _D / "learned_knowledge.jsonl"
 TRAIN = _D / "training_dataset.jsonl"
-ACT = _D / "agent_activity.jsonl"
 
 
 def _read_jsonl(p: Path) -> list[dict]:
@@ -27,10 +29,10 @@ def _read_jsonl(p: Path) -> list[dict]:
 
 
 @router.get("/memory/list")
-def memory_list():
+def memory_list(user: dict = Depends(current_user)):
     kn = _read_jsonl(KN)
     train = _read_jsonl(TRAIN)
-    act = _read_jsonl(ACT)
+    act = _read_jsonl(activity_path(user["id"]))
 
     topics = [{
         "topic": str(r.get("topic", "")),
