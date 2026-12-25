@@ -5,14 +5,14 @@ Ayvia Live Browser — визуальный браузер-агент (Playwrigh
 import base64
 import re
 import urllib.parse
-from pathlib import Path
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
+from auth_api import current_user
+from browser_sessions import screen_path
+
 router = APIRouter()
-SCREEN_PATH = Path("data/agent_screen.jpg")
-SCREEN_PATH.parent.mkdir(parents=True, exist_ok=True)
 
 DEFAULT_GOAL = "Изучи сайт, его структуру, дизайн и основные функции"
 
@@ -51,7 +51,7 @@ def _resolve_target(raw: str) -> tuple[str, str]:
     # нет домена и известного сайта — ищем в Google (с сервера он работает, в отличие от DuckDuckGo)
     return "https://www.google.com/search?hl=ru&q=" + urllib.parse.quote_plus(u), ""
 
-def run_visual_agent(url: str, goal: str) -> dict:
+def run_visual_agent(url: str, goal: str, user_id: str | None = None) -> dict:
     try:
         from playwright.sync_api import sync_playwright
     except Exception:
@@ -59,6 +59,14 @@ def run_visual_agent(url: str, goal: str) -> dict:
     target, extra = _resolve_target(url)
     if extra and (not goal or goal == DEFAULT_GOAL):
         goal = extra
+    from browser_sessions import stub_enabled
+    if stub_enabled():
+        if user_id:
+            import manual_browser as mb
+            mb.do_for_user(user_id, "open", url=target)
+        return {"ok": True, "url": target, "title": target, "goal": goal,
+                "steps": [{"step": 1, "action": f"Открыл: {target}"}], "links": [],
+                "text": target, "summary": target}
     steps: list[dict] = []
     full_text = ""
     title = ""
@@ -72,12 +80,14 @@ def run_visual_agent(url: str, goal: str) -> dict:
             page.wait_for_timeout(1500)
             title = page.title() or target
             img1 = page.screenshot(type="jpeg", quality=75)
-            SCREEN_PATH.write_bytes(img1)
+            if user_id:
+                screen_path(user_id).write_bytes(img1)
             steps.append({"step": 1, "action": f"Открыл: {target}", "title": title})
             page.evaluate("window.scrollBy(0, 750)")
             page.wait_for_timeout(1200)
             img2 = page.screenshot(type="jpeg", quality=75)
-            SCREEN_PATH.write_bytes(img2)
+            if user_id:
+                screen_path(user_id).write_bytes(img2)
             steps.append({"step": 2, "action": "Прокрутил страницу"})
             full_text = page.evaluate("document.body ? document.body.innerText : ''") or ""
             links = page.evaluate(
@@ -103,22 +113,24 @@ class AgentTaskIn(BaseModel):
     goal: str
     max_steps: int = 4
 
-def run_agent_task(url: str, goal: str, max_steps: int = 4) -> dict:
+def run_agent_task(url: str, goal: str, max_steps: int = 4, user_id: str | None = None) -> dict:
     # сохраняем старую логику для совместимости
-    return run_visual_agent(url, goal)
+    return run_visual_agent(url, goal, user_id=user_id)
 
 @router.post("/agent/browse")
-def api_agent_browse(body: BrowseActionIn):
-    return run_visual_agent(body.url, body.goal)
+def api_agent_browse(body: BrowseActionIn, user: dict = Depends(current_user)):
+    return run_visual_agent(body.url, body.goal, user_id=user["id"])
 
 @router.post("/agent/task")
-def api_agent_task(body: AgentTaskIn):
-    return run_agent_task(body.url, body.goal, body.max_steps)
+def api_agent_task(body: AgentTaskIn, user: dict = Depends(current_user)):
+    return run_agent_task(body.url, body.goal, body.max_steps, user_id=user["id"])
 
 @router.get("/agent/screen")
-def api_agent_screen():
-    if not SCREEN_PATH.exists():
+def api_agent_screen(user: dict = Depends(current_user)):
+    path = screen_path(user["id"])
+    if not path.exists():
         return {"ok": False}
     return {"ok": True, "mime": "image/jpeg",
-            "image_b64": base64.b64encode(SCREEN_PATH.read_bytes()).decode(),
-            "ts": SCREEN_PATH.stat().st_mtime}
+            "image_b64": base64.b64encode(path.read_bytes()).decode(),
+            "ts": path.stat().st_mtime,
+            "user_id": user["id"]}

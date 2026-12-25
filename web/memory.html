@@ -54,7 +54,11 @@ function host(u){ try{ return new URL(u).hostname.replace('www.',''); }catch(e){
 
 async function load(){
   let d;
-  try{ const r = await fetch(API + '/memory/list'); d = await r.json(); }
+  try{
+    const tok = sessionStorage.getItem('ayvia_token') || '';
+    const r = await fetch(API + '/memory/list', { headers: tok ? { Authorization: 'Bearer ' + tok } : {} });
+    d = await r.json();
+  }
   catch(e){ document.getElementById('topics').innerHTML = '<div class="empty">Не удалось загрузить память.</div>'; return; }
 
   document.getElementById('s-learned').textContent = d.learned_count ?? 0;

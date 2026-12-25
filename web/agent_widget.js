@@ -1,7 +1,7 @@
 /* Ayvia — виджет «Экран ИИ»: автономный агент + ручное управление браузером.
    Автономно: /agent/auto-run · /agent/auto-stop · /agent/auto-status
    Вручную: /manual/open · /manual/click · /manual/type · /manual/back
-   Живой экран: /agent/screen (общий для обоих режимов). */
+   Живой экран: /agent/screen (только свой user_id, нужен токен). */
 (function () {
   const VIEW_W = 1366, VIEW_H = 820;
   let poll = null;
@@ -104,17 +104,52 @@
     s.style.color = c || "#9ca3af";
   }
 
+  function resetScreen() {
+    if (poll) { clearInterval(poll); poll = null; }
+    const panel = el("ayvia-screen-panel");
+    if (panel) panel.style.display = "none";
+    const img = el("ayvia-a-img");
+    if (img) { img.removeAttribute("src"); img.style.display = "none"; }
+    const empty = el("ayvia-a-empty");
+    if (empty) empty.style.display = "";
+    const logs = el("ayvia-a-logs");
+    if (logs) logs.innerHTML = "";
+    const fin = el("ayvia-a-final");
+    if (fin) { fin.textContent = ""; fin.style.display = "none"; }
+    const more = el("ayvia-a-more");
+    if (more) more.style.display = "none";
+    ["ayvia-a-goal", "ayvia-m-url", "ayvia-m-text"].forEach((id) => {
+      const node = el(id);
+      if (node) node.value = "";
+    });
+    setStatus("Ожидание", "#9ca3af");
+  }
+
+  window.ayviaResetScreen = resetScreen;
+
   function escapeHtml(s) {
     return (s || "").replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+  }
+
+  function authHeaders(json) {
+    const h = {};
+    if (json) h["Content-Type"] = "application/json";
+    const t = sessionStorage.getItem("ayvia_token") || "";
+    if (t) h.Authorization = "Bearer " + t;
+    return h;
   }
 
   async function post(url, body) {
     try {
       const r = await fetch(url, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: authHeaders(true),
         body: JSON.stringify(body || {}),
       });
+      if (r.status === 401) {
+        setStatus("Нужна авторизация", "#f87171");
+        return null;
+      }
       const d = await r.json();
       if (d && d.ok === false && d.error) setStatus(d.error, "#f87171");
       await refreshScreen();
@@ -167,13 +202,17 @@
 
   async function refreshScreen() {
     try {
-      const r = await fetch("/agent/screen");
+      const r = await fetch("/agent/screen", { headers: authHeaders(false) });
       const d = await r.json();
+      const img = el("ayvia-a-img");
       if (d.ok && d.image_b64) {
-        const img = el("ayvia-a-img");
         img.src = "data:" + (d.mime || "image/jpeg") + ";base64," + d.image_b64;
         img.style.display = "block";
         el("ayvia-a-empty").style.display = "none";
+      } else if (img) {
+        img.removeAttribute("src");
+        img.style.display = "none";
+        el("ayvia-a-empty").style.display = "";
       }
     } catch (e) {}
   }
@@ -192,7 +231,7 @@
     }
     await refreshScreen();
     try {
-      const r = await fetch("/agent/auto-status");
+      const r = await fetch("/agent/auto-status", { headers: authHeaders(false) });
       const d = await r.json();
       if (d.running) {
         const logs = el("ayvia-a-logs");

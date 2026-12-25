@@ -15,7 +15,8 @@ def test_lightning_defaults_stay_in_safe_range():
 
 
 def test_lightning_scheduler_uses_trailing_timesteps():
-    assert 'algorithm_type="sde-dpmsolver++"' in SD_NODE
+    assert 'algorithm_type="dpmsolver++"' in SD_NODE
+    assert 'algorithm_type="sde-dpmsolver++"' not in SD_NODE
     assert "use_karras_sigmas=True" in SD_NODE
     assert 'timestep_spacing="trailing"' in SD_NODE
 
@@ -33,6 +34,57 @@ def test_native_sdxl_sizes_replace_starved_cpu_768():
     assert "(768, 960)" not in SD_NODE
     assert "(768, 768)" not in SD_NODE
     assert "return 1216" in SD_NODE
+
+
+def test_cpu_threads_leave_room_for_chat_and_ollama():
+    assert "def _cpu_infer_threads()" in SD_NODE
+    assert "reserved = 4" in SD_NODE
+    assert "torch.set_num_threads(_THREADS)" in SD_NODE
+    assert "torch.set_num_interop_threads(1)" in SD_NODE
+    assert "torch.set_num_threads(max(1, (os.cpu_count() or 4) - 2))" not in SD_NODE
+
+
+def test_default_prompts_prefer_raw_dslr_photography():
+    assert "raw DSLR photograph" in SD_NODE
+    assert "natural skin pores" in SD_NODE
+    assert "sharp individual hair strands" in SD_NODE
+    assert "oil painting, painting, painterly, brush strokes" in SD_NODE
+    assert "digital art, cgi, 3d render, airbrushed, smudged, plastic skin" in SD_NODE
+    assert "deep fried, deformed face" in SD_NODE
+    assert "float32" in SD_NODE
+    media_py = (ROOT / "media.py").read_text(encoding="utf-8")
+    assert "raw DSLR photograph" in media_py
+    assert "sharp focus, 8k" not in media_py
+    assert "_neutralize_photo_prompt" in media_py
+    assert "_mostly_english" in media_py
+
+
+def test_art_trigger_buzzwords_are_stripped_from_user_prompts():
+    import re
+
+    import media
+
+    raw = (
+        "Tall woman with long wavy black hair, pale skin, pressed against a dark wall, "
+        "dramatic side lighting, explicit, 8k, masterpiece, hyperrealistic, 4k uhd"
+    )
+    cleaned = media._neutralize_photo_prompt(raw)
+    src = SD_NODE
+    start = src.index("_ART_TRIGGER_RE")
+    end = src.index("def _build_prompt")
+    ns: dict = {"re": re}
+    exec(src[start:end], ns)
+    node_cleaned = ns["_neutralize_photo_prompt"](raw)
+    for blob in (cleaned, node_cleaned):
+        low = blob.lower()
+        assert "8k" not in low
+        assert "4k" not in low
+        assert "uhd" not in low
+        assert "masterpiece" not in low
+        assert "hyperrealistic" not in low
+        assert "dark wall" in low
+        assert "dramatic side lighting" in low
+        assert "wavy black hair" in low
 
 
 def test_memory_optimizations_and_no_sdxl_lora_stay_in_place():

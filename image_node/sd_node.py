@@ -12,6 +12,7 @@ import io
 import json
 import os
 import random
+import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -39,8 +40,27 @@ LIGHTNING_MIN_STEPS = 4
 LIGHTNING_MAX_STEPS = 6
 _lock = threading.Lock()
 
+def _cpu_infer_threads() -> int:
+    """Leave cores free for uvicorn + Ollama while SDXL runs on CPU."""
+    n = os.cpu_count() or 4
+    if n >= 8:
+        reserved = 4
+    elif n >= 4:
+        reserved = 2
+    else:
+        reserved = 1
+    return max(1, n - reserved)
+
+
 if DEVICE == "cpu":
-    torch.set_num_threads(max(1, (os.cpu_count() or 4) - 2))
+    _THREADS = _cpu_infer_threads()
+    os.environ.setdefault("OMP_NUM_THREADS", str(_THREADS))
+    os.environ.setdefault("MKL_NUM_THREADS", str(_THREADS))
+    torch.set_num_threads(_THREADS)
+    try:
+        torch.set_num_interop_threads(1)
+    except RuntimeError:
+        pass
 
 
 def _dtype_kwargs() -> dict:
@@ -76,10 +96,12 @@ def _load_sdxl_pipe():
 print(f"[sd_node] loading {MODEL_ID} on {DEVICE} ({DTYPE})...", flush=True)
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
 pipe = _load_sdxl_pipe()
+# DPM++ 2M (non-SDE) + trailing Karras stays crisp on Lightning.
+# SDE injects extra noise that turns dark walls and skin into painterly smears.
 pipe.scheduler = DPMSolverMultistepScheduler.from_config(
     pipe.scheduler.config,
     use_karras_sigmas=True,
-    algorithm_type="sde-dpmsolver++",
+    algorithm_type="dpmsolver++",
     timestep_spacing="trailing",
 )
 pipe.to(DEVICE)
@@ -106,22 +128,41 @@ img2img_pipe = StableDiffusionXLImg2ImgPipeline.from_pipe(pipe)
 
 print(
     f"[sd_node] ready on :7860 | model={MODEL_ID} | device={DEVICE} | "
-    f"scheduler=sde-dpmsolver++-karras-trailing | steps={DEFAULT_STEPS} | cfg={DEFAULT_CFG} | vae=fp32",
+    f"scheduler=dpmsolver++-karras-trailing | steps={DEFAULT_STEPS} | cfg={DEFAULT_CFG} | vae=fp32",
     flush=True,
 )
 
 NEG = (
-    "deformed iris, deformed pupils, semi-realistic, cgi, 3d, render, sketch, "
-    "cartoon, drawing, anime, worst quality, low quality, jpeg artifacts, "
-    "ugly, extra fingers, mutated hands, poorly drawn face, deformed, blurry, "
-    "bad anatomy, doll, plastic skin, airbrushed, waxy, watermark, text"
+    "oil painting, painting, painterly, brush strokes, brushstrokes, illustration, "
+    "digital art, cgi, 3d render, airbrushed, smudged, plastic skin, oversaturated, "
+    "deep fried, deformed face, deformed iris, deformed pupils, semi-realistic, "
+    "3d, render, sketch, cartoon, drawing, anime, worst quality, low quality, "
+    "jpeg artifacts, ugly, extra fingers, mutated hands, poorly drawn face, "
+    "deformed, blurry, bad anatomy, extra limbs, doll, waxy, watermark, text"
+)
+
+_ART_TRIGGER_RE = re.compile(
+    r"\b(8k|4k|uhd|hdr|hyper[- ]?realistic|masterpiece|best quality|"
+    r"ultra[- ]detailed|highly detailed|sharp focus|artstation|"
+    r"trending on artstation|unreal engine|octane(?: render)?|digital art)\b",
+    re.I,
 )
 
 
+def _neutralize_photo_prompt(p: str) -> str:
+    """Drop CGI/digital-art buzzwords that push RealVisXL Lightning into painting."""
+    t = _ART_TRIGGER_RE.sub(" ", p or "")
+    t = re.sub(r"\s+,", ",", t)
+    t = re.sub(r",\s*,+", ", ", t)
+    t = re.sub(r"\s+", " ", t).strip(" ,")
+    return t
+
+
 def _build_prompt(p: str) -> tuple[str, str, bool]:
-    low = p.lower()
+    cleaned = _neutralize_photo_prompt(p)
+    low = cleaned.lower()
     is_col = any(w in low for w in ("ներկիր", "nerkir", "раскраск", "coloring", "line art"))
-    short_p = " ".join(p.split()[:64])
+    short_p = " ".join(cleaned.split()[:64])
     if is_col:
         return (
             f"coloring book page, clean black ink outlines, white background, {short_p}",
@@ -129,7 +170,8 @@ def _build_prompt(p: str) -> tuple[str, str, bool]:
             True,
         )
     return (
-        f"RAW photo, 85mm f/1.8, realistic lighting, natural skin, detailed eyes, {short_p}",
+        "raw DSLR photograph, natural skin pores, subtle natural freckles, "
+        f"sharp individual hair strands, natural soft studio lighting, {short_p}",
         NEG,
         False,
     )
@@ -137,10 +179,10 @@ def _build_prompt(p: str) -> tuple[str, str, bool]:
 
 def _build_edit_prompt(p: str) -> tuple[str, str]:
     """Правка: сначала само изменение, потом identity/качество. CLIP режет хвост."""
-    short_p = " ".join((p or "").split()[:72])
+    short_p = " ".join(_neutralize_photo_prompt(p).split()[:72])
     return (
         f"{short_p}, clearly visible requested change, same person, same face, "
-        "RAW photo, photorealistic, natural skin, detailed eyes",
+        "raw DSLR photograph, natural skin pores, sharp individual hair strands",
         NEG,
     )
 
@@ -197,7 +239,14 @@ def _pick_size(prompt: str, body: dict) -> tuple[int, int]:
             "в полный рост", "полный рост", "во весь рост",
         )
     )
-    if full_body or any(k in low for k in ("vertical", "portrait", "портрет")):
+    person = bool(
+        re.search(
+            r"\b(woman|man|girl|person|portrait|poses?|девушка|женщина|мужчина|портрет)\b"
+            r"|looking at the camera",
+            low,
+        )
+    )
+    if full_body or person or any(k in low for k in ("vertical", "portrait", "портрет")):
         w, h = portrait
     elif any(k in low for k in ("wide", "cinematic", "landscape", "пейзаж")):
         w, h = landscape
@@ -234,7 +283,7 @@ class Handler(BaseHTTPRequestHandler):
                     "device": DEVICE,
                     "dtype": str(DTYPE).replace("torch.", ""),
                     "model": MODEL_ID,
-                    "scheduler": "sde-dpmsolver++_karras_trailing",
+                    "scheduler": "dpmsolver++_karras_trailing",
                     "steps": DEFAULT_STEPS,
                     "cfg": DEFAULT_CFG,
                     "vae": "float32",

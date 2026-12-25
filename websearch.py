@@ -184,7 +184,7 @@ def search(query: str, k: int = 6) -> list[dict]:
     return []
 
 
-def answer_web(query: str) -> dict:
+def answer_web(query: str, user_id: str | None = None) -> dict:
     res = search(query)
     if not res:
         return {"answer": "Не удалось получить результаты поиска сейчас. "
@@ -196,7 +196,12 @@ def answer_web(query: str) -> dict:
         import threading
         from live_browser import run_visual_agent
         if str(res[0].get("url", "")).startswith("http"):
-            threading.Thread(target=run_visual_agent, args=(res[0]["url"], query), daemon=True).start()
+            threading.Thread(
+                target=run_visual_agent,
+                args=(res[0]["url"], query),
+                kwargs={"user_id": user_id},
+                daemon=True,
+            ).start()
     except Exception:
         pass
     pages = []

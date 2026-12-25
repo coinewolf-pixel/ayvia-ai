@@ -18,14 +18,33 @@ def iso_env(tmp_path, monkeypatch):
     monkeypatch.setenv("AYVIA_MEDIA_DIR", str(tmp_path / "media"))
     monkeypatch.setenv("AYVIA_BOT_AVATARS_DIR", str(tmp_path / "bot_avatars"))
     monkeypatch.setenv("SD_NODE_URL", "http://127.0.0.1:7860")
+    monkeypatch.setenv("AYVIA_BROWSER_STUB", "1")
+    monkeypatch.setenv("AYVIA_AGENT_SCREEN_DIR", str(tmp_path / "agent_screens"))
+    monkeypatch.setenv("AYVIA_AGENT_ACTIVITY_DIR", str(tmp_path / "agent_activity"))
+    monkeypatch.setenv("AYVIA_BROWSER_IDLE_SEC", "30")
     import core_store as store
     store.configure(db)
     import bots_manager as bm
     bm._migrated = True
     import task_runner as tr
     tr.reset_for_tests()
+    try:
+        import manual_browser as mb
+        mb.reset_for_tests()
+    except Exception:
+        pass
+    try:
+        import autonomous_agent as aa
+        aa.reset_for_tests()
+    except Exception:
+        pass
     yield tmp_path
     tr.reset_for_tests()
+    try:
+        import manual_browser as mb
+        mb.reset_for_tests()
+    except Exception:
+        pass
     store.close()
 
 

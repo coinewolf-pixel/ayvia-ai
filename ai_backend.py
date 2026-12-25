@@ -228,10 +228,14 @@ def chat(messages: list[dict], model: str | None = None, max_tokens: int = 700,
         full = pack_messages(full)
     except Exception:
         pass
+    try:
+        chat_timeout = float(os.getenv("AYVIA_CHAT_TIMEOUT", "90"))
+    except Exception:
+        chat_timeout = 90.0
     resp = client.chat.completions.create(
         model=mdl, messages=full, temperature=min(temperature, 0.55), max_tokens=max_tokens,
         frequency_penalty=0.6, presence_penalty=0.4,
-        timeout=600)
+        timeout=max(15.0, chat_timeout))
     ans = resp.choices[0].message.content or ""
     ans = re.sub(r"<think>.*?</think>\s*", "", ans, flags=re.S)
     return ans.strip()

@@ -487,9 +487,9 @@ def edit_endpoint(body: EditIn, user: dict = Depends(current_user)):
     return out
 
 @app.post("/search")
-def search_endpoint(body: SearchIn):
+def search_endpoint(body: SearchIn, user: dict = Depends(current_user)):
     try:
-        out = answer_web(body.query)
+        out = answer_web(body.query, user_id=user["id"])
     except Exception as e:
         raise HTTPException(502, f"поиск не удался: {e}")
     _credit(body.served_by, "search", 1.0, "поиск в интернете")
@@ -711,7 +711,7 @@ def assistant_endpoint(body: AssistIn, user: dict = Depends(current_user)):
         if intent == "search":
             if body.background:
                 return _enqueue_bg(uid, body, "search", {"query": text, "prompt": text})
-            out = answer_web(text)
+            out = answer_web(text, user_id=uid)
             out["type"] = "search"
             _credit(body.served_by, "search", 1.0, "поиск")
             sid = _persist_assistant(uid, body, text, out)
@@ -852,6 +852,7 @@ _STATIC_CACHE = {
     "app.css": ("text/css; charset=utf-8", "no-cache, must-revalidate"),
     "mobile.css": ("text/css; charset=utf-8", "no-cache, must-revalidate"),
     "app.js": ("application/javascript; charset=utf-8", "no-cache, must-revalidate"),
+    "agent_widget.js": ("application/javascript; charset=utf-8", "no-cache, must-revalidate"),
 }
 
 
@@ -889,3 +890,8 @@ def studio_mobile_css():
 @app.get("/app.js")
 def studio_app_js():
     return _studio_static("app.js")
+
+
+@app.get("/agent_widget.js")
+def studio_agent_widget_js():
+    return _studio_static("agent_widget.js")

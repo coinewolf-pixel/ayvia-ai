@@ -64,7 +64,7 @@ def _default_executors() -> None:
     def run_search(task: dict) -> dict:
         from websearch import answer_web
         p = store.loads(task["payload_json"], {}) or {}
-        return answer_web(p.get("query") or p.get("prompt") or "")
+        return answer_web(p.get("query") or p.get("prompt") or "", user_id=task.get("account_id"))
 
     def run_slides(task: dict) -> dict:
         from media import make_slides
@@ -75,7 +75,7 @@ def _default_executors() -> None:
         from websearch import answer_web
         p = store.loads(task["payload_json"], {}) or {}
         q = p.get("query") or p.get("prompt") or ""
-        return answer_web(q)
+        return answer_web(q, user_id=task.get("account_id"))
 
     def run_learn(task: dict) -> dict:
         from web_learner import learn_topic
