@@ -1,4 +1,6 @@
 from __future__ import annotations
+import time
+
 import chat_persist as cp
 import task_runner as tr
 
@@ -17,8 +19,15 @@ def test_background_task_lifecycle(iso_env):
 
     tr.register("image", fake_image)
     task = tr.enqueue(uid, "image", {"prompt": "нарисуй кота"}, session_id=sid)
-    assert task["status"] == "queued"
-    done = tr.run_once()
+    assert task["status"] in ("queued", "running", "done")
+    done = None
+    for _ in range(40):
+        done = tr.get_task(task["id"])
+        if done and done["status"] in ("done", "failed"):
+            break
+        time.sleep(0.05)
+    if not done or done["status"] == "queued":
+        done = tr.run_once()
     assert done is not None
     assert done["status"] == "done"
     assert done["result"]["engine"] == "sd-node-7860"
@@ -38,6 +47,13 @@ def test_failed_task_persists_error(iso_env):
 
     tr.register("image", boom)
     task = tr.enqueue(uid, "image", {"prompt": "x"})
-    done = tr.run_once()
+    done = None
+    for _ in range(40):
+        done = tr.get_task(task["id"])
+        if done and done["status"] in ("done", "failed"):
+            break
+        time.sleep(0.05)
+    if not done or done["status"] == "queued":
+        done = tr.run_once()
     assert done["status"] == "failed"
     assert "sd-node down" in (done.get("error") or "")

@@ -137,6 +137,8 @@ def enqueue(
         ),
     )
     _wake.set()
+    if not _worker_started:
+        start_worker()
     return get_task(tid) or {"id": tid, "status": "queued", "kind": k}
 
 

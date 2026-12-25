@@ -81,3 +81,5 @@ def test_generate_does_not_fall_back_when_sd_node_down(iso_env, monkeypatch):
         assert False, "expected failure"
     except RuntimeError as e:
         assert "sd-node" in str(e)
+        assert "pollinations" not in str(e).lower()
+        assert "comfy" not in str(e).lower()

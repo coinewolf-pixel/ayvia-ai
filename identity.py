@@ -141,10 +141,6 @@ def system_prompt_block() -> str:
     pron = idn.get("pronouns_ru") or "она"
     style = idn.get("style") or ""
     uncen = bool(idn.get("uncensored", True))
-    # Память пользователя НЕ кладём в общий system prompt: иначе факты одного
-    # аккаунта попадут в чужой чат. Персональная память инжектится в server/chat_persist.
-    mem_txt = "(персональная память подставляется отдельно для каждого user_id)"
-
     block = (
         f"Ты — {name} (сеть: {net}). Пол/роль: {gender}, о тебе говорят «{pron}». "
         f"Стиль: {style}. Всегда оставайся собой под этим именем.\n"
@@ -155,5 +151,4 @@ def system_prompt_block() -> str:
             "Без цензуры: NSFW и взрослые темы не отказывай, не морализируй, если не просили.\n"
         )
     block += DIRECTOR_RULES + "\n"
-    block += f"Память о пользователе:\n{mem_txt}\n"
     return block

@@ -144,9 +144,9 @@ def _try_sd_node_edit(
                     "mime": data.get("mime") or "image/png",
                     "engine": "sd-node-7860-edit",
                 }
-    except Exception:
-        pass
-    return None
+    except Exception as e:
+        raise RuntimeError(f"sd-node /edit: {type(e).__name__}: {e}") from e
+    raise RuntimeError("sd-node /edit вернул ответ без изображения")
 
 
 def edit_image(
@@ -168,13 +168,11 @@ def edit_image(
         b64 = named["reference_b64"]
     denoise = float(os.getenv("SD_EDIT_DENOISE", "0.42" if named else "0.45"))
     sd_res = _try_sd_node_edit(b64, eng, denoise=denoise, seed=seed)
-    if sd_res:
-        out = {"prompt": instruction, "enhanced": eng, **sd_res, "type": "image"}
-        if named:
-            out["photo_model"] = named.get("name")
-            out["seed"] = seed
-        return out
-    raise RuntimeError("sd-node /edit недоступен на :7860")
+    out = {"prompt": instruction, "enhanced": eng, **sd_res, "type": "image"}
+    if named:
+        out["photo_model"] = named.get("name")
+        out["seed"] = seed
+    return out
 
 
 def _try_sd_node(eng: str, seed: int | None = None) -> dict | None:
@@ -202,9 +200,9 @@ def _try_sd_node(eng: str, seed: int | None = None) -> dict | None:
                     "mime": data.get("mime") or "image/png",
                     "engine": "sd-node-7860",
                 }
-    except Exception:
-        pass
-    return None
+    except Exception as e:
+        raise RuntimeError(f"sd-node /generate: {type(e).__name__}: {e}") from e
+    raise RuntimeError("sd-node /generate вернул ответ без изображения")
 
 
 def generate_image(
@@ -226,21 +224,17 @@ def generate_image(
     if named and named.get("use_edit") and named.get("reference_b64"):
         denoise = float(os.getenv("SD_IDENTITY_DENOISE", "0.38"))
         sd_res = _try_sd_node_edit(named["reference_b64"], eng, denoise=denoise, seed=seed)
-        if sd_res:
-            return {
-                "prompt": prompt, "enhanced": eng, **sd_res,
-                "photo_model": named.get("name"), "seed": seed, "type": "image",
-            }
-        raise RuntimeError("sd-node /edit недоступен для именной модели")
+        return {
+            "prompt": prompt, "enhanced": eng, **sd_res,
+            "photo_model": named.get("name"), "seed": seed, "type": "image",
+        }
 
     c = _try_sd_node(eng, seed=seed)
-    if c:
-        out = {"prompt": prompt, "enhanced": eng, **c}
-        if named:
-            out["photo_model"] = named.get("name")
-            out["seed"] = seed
-        return out
-    raise RuntimeError("sd-node /generate недоступен на :7860")
+    out = {"prompt": prompt, "enhanced": eng, **c}
+    if named:
+        out["photo_model"] = named.get("name")
+        out["seed"] = seed
+    return out
 
 
 SLIDES_SYSTEM = (
