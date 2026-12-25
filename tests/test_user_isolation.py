@@ -95,6 +95,13 @@ def test_two_users_are_fully_isolated(api_client):
     mid_a = ma.json()["model"]["id"]
     mid_b = mb.json()["model"]["id"]
     api_client.post(f"/photo-models/{uid_a}/{mid_a}/refs", headers=ha, json={"image_b64": _PNG_B64})
+    refs_a = api_client.get(f"/photo-models/{uid_a}/{mid_a}", headers=ha).json().get("refs") or []
+    assert refs_a
+    ref_a = refs_a[0]["id"]
+    got_ref = api_client.get(f"/photo-models/{uid_a}/{mid_a}/refs/{ref_a}", headers=ha)
+    assert got_ref.status_code == 200
+    assert got_ref.content
+    assert api_client.get(f"/photo-models/{uid_a}/{mid_a}/refs/{ref_a}", headers=hb).status_code == 403
     names_a = api_client.get("/photo-models", headers=ha).json()["models"]
     names_b = api_client.get("/photo-models", headers=hb).json()["models"]
     assert [m["id"] for m in names_a] == [mid_a]

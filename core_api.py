@@ -300,6 +300,18 @@ def add_photo_ref(account_id: str, model_id: str, body: PhotoRefIn, user: dict =
     return {"ok": True, "ref": ref}
 
 
+@router.get("/photo-models/{account_id}/{model_id}/refs/{ref_id}")
+def get_photo_ref(account_id: str, model_id: str, ref_id: str, user: dict = Depends(current_user)):
+    uid = _uid(user, account_id)
+    try:
+        ref = npm.get_ref(uid, model_id, ref_id)
+    except KeyError:
+        raise HTTPException(404, "референс не найден")
+    if not ref.get("exists"):
+        raise HTTPException(404, "референс не найден")
+    return FileResponse(ref["path"], media_type=ref.get("mime") or "image/png")
+
+
 @router.delete("/photo-models/{account_id}/{model_id}/refs/{ref_id}")
 def delete_photo_ref(account_id: str, model_id: str, ref_id: str, user: dict = Depends(current_user)):
     uid = _uid(user, account_id)

@@ -3,7 +3,9 @@ from __future__ import annotations
 Несколько ботов на один аккаунт. Метаданные, память и история — в SQLite
 (core_store), с миграцией из старых data/bots/. Без LiveKit / внешних облаков.
 """
+import base64
 import json
+import os
 import re
 import threading
 import time
@@ -171,6 +173,7 @@ def list_bots(account_id: str) -> list[dict]:
             "system_prompt": meta.get("system_prompt") or "",
             "uncensored": meta.get("uncensored", True),
             "updated_at": meta.get("updated_at") or r.get("updated_at"),
+            "has_avatar": has_avatar(account_id, r["bot_id"]),
         })
     return out
 
@@ -231,7 +234,9 @@ def get_bot(account_id: str, bot_id: str) -> dict:
             )
         if not row:
             raise KeyError("bot not found")
-    return store.loads(row["meta_json"], {}) or {}
+    meta = store.loads(row["meta_json"], {}) or {}
+    meta["has_avatar"] = has_avatar(account_id, bot_id)
+    return meta
 
 
 def update_bot(account_id: str, bot_id: str, **kwargs) -> dict:
@@ -278,6 +283,7 @@ def delete_bot(account_id: str, bot_id: str) -> bool:
         )
         if d.exists():
             shutil.rmtree(d, ignore_errors=True)
+        delete_avatar(account_id, bot_id, missing_ok=True)
     return True
 
 
@@ -387,3 +393,93 @@ def chat_as_bot(
         cp.absorb_user_text(account_id, user_text, bot_id=bot_id)
     append_history(account_id, bot_id, "assistant", answer)
     return answer
+
+
+def _avatar_root() -> Path:
+    env = (os.getenv("AYVIA_BOT_AVATARS_DIR") or "").strip()
+    if env:
+        return Path(env)
+    return store.data_root() / "bot_avatars"
+
+
+def _avatar_dir(account_id: str) -> Path:
+    p = _avatar_root() / _safe_id(account_id)
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def _avatar_candidates(account_id: str, bot_id: str) -> list[Path]:
+    stem = _avatar_dir(account_id) / _safe_id(bot_id)
+    return [stem.with_suffix(ext) for ext in (".png", ".jpg", ".jpeg", ".webp")]
+
+
+def _decode_avatar(image_b64: str) -> tuple[bytes, str]:
+    raw = (image_b64 or "").strip()
+    mime = "image/png"
+    if raw.startswith("data:") and "," in raw:
+        header, raw = raw.split(",", 1)
+        if "image/jpeg" in header or "image/jpg" in header:
+            mime = "image/jpeg"
+        elif "image/webp" in header:
+            mime = "image/webp"
+    data = base64.b64decode(raw)
+    if len(data) < 32:
+        raise ValueError("пустое изображение")
+    if len(data) > 8_000_000:
+        raise ValueError("слишком большое изображение")
+    return data, mime
+
+
+def has_avatar(account_id: str, bot_id: str) -> bool:
+    return any(p.is_file() for p in _avatar_candidates(account_id, bot_id))
+
+
+def get_avatar(account_id: str, bot_id: str) -> dict:
+    get_bot(account_id, bot_id)
+    for path in _avatar_candidates(account_id, bot_id):
+        if path.is_file():
+            mime = {
+                ".jpg": "image/jpeg",
+                ".jpeg": "image/jpeg",
+                ".webp": "image/webp",
+            }.get(path.suffix.lower(), "image/png")
+            return {"path": str(path), "mime": mime, "bot_id": bot_id, "account_id": account_id}
+    raise KeyError("avatar not found")
+
+
+def set_avatar(account_id: str, bot_id: str, image_b64: str) -> dict:
+    get_bot(account_id, bot_id)
+    data, mime = _decode_avatar(image_b64)
+    delete_avatar(account_id, bot_id, missing_ok=True)
+    ext = ".jpg" if mime == "image/jpeg" else (".webp" if mime == "image/webp" else ".png")
+    path = _avatar_dir(account_id) / f"{_safe_id(bot_id)}{ext}"
+    path.write_bytes(data)
+    meta = get_bot(account_id, bot_id)
+    meta["has_avatar"] = True
+    meta["avatar_mime"] = mime
+    meta["updated_at"] = time.time()
+    _save_meta(account_id, bot_id, meta)
+    return {"ok": True, "bot_id": bot_id, "mime": mime, "has_avatar": True}
+
+
+def delete_avatar(account_id: str, bot_id: str, missing_ok: bool = False) -> bool:
+    if not missing_ok:
+        get_bot(account_id, bot_id)
+    removed = False
+    for path in _avatar_candidates(account_id, bot_id):
+        if path.is_file():
+            path.unlink(missing_ok=True)
+            removed = True
+    if not missing_ok:
+        try:
+            meta = get_bot(account_id, bot_id)
+            meta["has_avatar"] = False
+            meta.pop("avatar_mime", None)
+            meta["updated_at"] = time.time()
+            _save_meta(account_id, bot_id, meta)
+        except KeyError:
+            if not removed:
+                raise
+    if not removed and not missing_ok:
+        raise KeyError("avatar not found")
+    return removed
