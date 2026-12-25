@@ -8,7 +8,9 @@ import re
 import httpx
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import RedirectResponse, FileResponse
+from fastapi.responses import RedirectResponse, FileResponse, JSONResponse
+from fastapi.exceptions import RequestValidationError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from pathlib import Path as _Path
 from pydantic import BaseModel
 
@@ -37,6 +39,35 @@ app.add_middleware(
     CORSMiddleware, allow_origins=["*"], allow_credentials=False,
     allow_methods=["*"], allow_headers=["*"]
 )
+
+
+@app.exception_handler(StarletteHTTPException)
+async def _http_exception_handler(request, exc: StarletteHTTPException):
+    detail = exc.detail
+    if not isinstance(detail, str):
+        detail = str(detail)
+    return JSONResponse({"detail": detail}, status_code=exc.status_code)
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation_exception_handler(request, exc: RequestValidationError):
+    parts = []
+    for err in exc.errors():
+        loc = ".".join(str(x) for x in err.get("loc", []) if x != "body")
+        msg = err.get("msg") or "неверное поле"
+        parts.append(f"{loc}: {msg}" if loc else msg)
+    return JSONResponse(
+        {"detail": "неверные данные запроса: " + "; ".join(parts) if parts else "неверные данные запроса"},
+        status_code=422,
+    )
+
+
+@app.exception_handler(Exception)
+async def _unhandled_exception_handler(request, exc: Exception):
+    return JSONResponse(
+        {"detail": f"ошибка сервера: {type(exc).__name__}: {exc}"},
+        status_code=500,
+    )
 
 from gpu_pool import router as gpu_router  # noqa: E402
 app.include_router(gpu_router)

@@ -30,8 +30,13 @@ MODEL_ID = "SG161222/RealVisXL_V4.0_Lightning"
 
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 DTYPE = torch.float16 if DEVICE == "cuda" else torch.bfloat16
+# RealVisXL Lightning: CFG 1.0–2.0, 4–6 steps. Higher values deep-fry the image.
 DEFAULT_STEPS = int(os.getenv("SD_STEPS", "6"))
-DEFAULT_CFG = float(os.getenv("SD_CFG", "2.0"))
+DEFAULT_CFG = float(os.getenv("SD_CFG", "1.5"))
+LIGHTNING_MIN_CFG = 1.0
+LIGHTNING_MAX_CFG = 2.0
+LIGHTNING_MIN_STEPS = 4
+LIGHTNING_MAX_STEPS = 6
 _lock = threading.Lock()
 
 if DEVICE == "cpu":
@@ -75,10 +80,20 @@ pipe.scheduler = DPMSolverMultistepScheduler.from_config(
     pipe.scheduler.config,
     use_karras_sigmas=True,
     algorithm_type="sde-dpmsolver++",
+    timestep_spacing="trailing",
 )
 pipe.to(DEVICE)
-if DEVICE == "cuda" and hasattr(pipe, "upcast_vae"):
+# SDXL VAE in fp16/bf16 burns highlights and blotches color. Keep decode in float32
+# on both CUDA and CPU; tiling/slicing below keep the extra VAE memory bounded.
+if hasattr(pipe, "upcast_vae"):
     pipe.upcast_vae()
+elif hasattr(pipe, "vae"):
+    pipe.vae.to(dtype=torch.float32)
+if hasattr(pipe, "vae") and hasattr(pipe.vae, "config"):
+    try:
+        pipe.vae.config.force_upcast = True
+    except Exception:
+        pass
 try:
     pipe.enable_attention_slicing(1)
 except Exception:
@@ -91,7 +106,7 @@ img2img_pipe = StableDiffusionXLImg2ImgPipeline.from_pipe(pipe)
 
 print(
     f"[sd_node] ready on :7860 | model={MODEL_ID} | device={DEVICE} | "
-    f"scheduler=sde-dpmsolver++-karras | steps={DEFAULT_STEPS} | cfg={DEFAULT_CFG}",
+    f"scheduler=sde-dpmsolver++-karras-trailing | steps={DEFAULT_STEPS} | cfg={DEFAULT_CFG} | vae=fp32",
     flush=True,
 )
 
@@ -120,6 +135,16 @@ def _build_prompt(p: str) -> tuple[str, str, bool]:
     )
 
 
+def _build_edit_prompt(p: str) -> tuple[str, str]:
+    """Правка: сначала само изменение, потом identity/качество. CLIP режет хвост."""
+    short_p = " ".join((p or "").split()[:72])
+    return (
+        f"{short_p}, clearly visible requested change, same person, same face, "
+        "RAW photo, photorealistic, natural skin, detailed eyes",
+        NEG,
+    )
+
+
 def _parse_seed(raw) -> int:
     try:
         if raw is None or str(raw).strip() == "":
@@ -140,17 +165,39 @@ def _round8(value, default: int) -> int:
     return max(8, v) // 8 * 8
 
 
+def _clamp_cfg(raw) -> float:
+    try:
+        v = float(raw)
+    except Exception:
+        v = DEFAULT_CFG
+    return max(LIGHTNING_MIN_CFG, min(LIGHTNING_MAX_CFG, v))
+
+
+def _clamp_steps(raw) -> int:
+    try:
+        v = int(raw)
+    except Exception:
+        v = DEFAULT_STEPS
+    return max(LIGHTNING_MIN_STEPS, min(LIGHTNING_MAX_STEPS, v))
+
+
 def _default_max_side() -> int:
-    return 768 if DEVICE == "cpu" else 1024
+    # Native SDXL long side. 32 GB RAM + VAE tiling keep this safe on CPU.
+    return 1216
 
 
 def _pick_size(prompt: str, body: dict) -> tuple[int, int]:
     low = prompt.lower()
-    if DEVICE == "cpu":
-        portrait, landscape, square = (768, 960), (960, 768), (768, 768)
-    else:
-        portrait, landscape, square = (832, 1024), (1024, 832), (1024, 1024)
-    if any(k in low for k in ("vertical", "portrait", "портрет")):
+    # Native SDXL buckets. 768px CPU sizes were starving full-body anatomy.
+    portrait, landscape, square = (832, 1216), (1216, 832), (1024, 1024)
+    full_body = any(
+        k in low
+        for k in (
+            "full body", "full-body", "fullbody", "full length", "standing",
+            "в полный рост", "полный рост", "во весь рост",
+        )
+    )
+    if full_body or any(k in low for k in ("vertical", "portrait", "портрет")):
         w, h = portrait
     elif any(k in low for k in ("wide", "cinematic", "landscape", "пейзаж")):
         w, h = landscape
@@ -187,9 +234,10 @@ class Handler(BaseHTTPRequestHandler):
                     "device": DEVICE,
                     "dtype": str(DTYPE).replace("torch.", ""),
                     "model": MODEL_ID,
-                    "scheduler": "sde-dpmsolver++_karras",
+                    "scheduler": "sde-dpmsolver++_karras_trailing",
                     "steps": DEFAULT_STEPS,
                     "cfg": DEFAULT_CFG,
+                    "vae": "float32",
                     "cache_dir": str(CACHE_DIR),
                     "port": 7860,
                 }
@@ -209,8 +257,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/generate":
             p = str(body.get("prompt", "portrait of a woman")).strip()
             w, h = _pick_size(p, body)
-            steps = int(body.get("steps", DEFAULT_STEPS))
-            cfg = float(body.get("cfg", DEFAULT_CFG))
+            steps = _clamp_steps(body.get("steps", DEFAULT_STEPS))
+            cfg = _clamp_cfg(body.get("cfg", DEFAULT_CFG))
             full_p, use_neg, _is_col = _build_prompt(p)
             seed = _parse_seed(body.get("seed"))
             g = torch.Generator(DEVICE).manual_seed(seed)
@@ -229,40 +277,50 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if self.path == "/edit":
-            img_b64 = str(body.get("image_b64", "")).strip()
-            if "," in img_b64:
-                img_b64 = img_b64.split(",", 1)[1]
-            if not img_b64:
-                self.send_response(400)
-                self.end_headers()
-                return
-            p = str(body.get("prompt", "")).strip()
-            denoise = float(body.get("denoise", 0.45))
-            steps = int(body.get("steps", DEFAULT_STEPS))
-            cfg = float(body.get("cfg", DEFAULT_CFG))
-            full_p, use_neg, _is_col = _build_prompt(p)
-            src = _fit_size(
-                Image.open(io.BytesIO(base64.b64decode(img_b64))).convert("RGB"),
-                max_side=_default_max_side(),
-            )
-            seed = _parse_seed(body.get("seed"))
-            g = torch.Generator(DEVICE).manual_seed(seed)
-            with _lock:
-                with torch.inference_mode():
-                    img = img2img_pipe(
-                        prompt=full_p,
-                        negative_prompt=use_neg,
-                        image=src,
-                        strength=max(0.15, min(0.85, denoise)),
-                        num_inference_steps=steps,
-                        guidance_scale=cfg,
-                        generator=g,
-                    ).images[0]
-            self._send_png(img)
+            try:
+                img_b64 = str(body.get("image_b64", "")).strip()
+                if "," in img_b64:
+                    img_b64 = img_b64.split(",", 1)[1]
+                if not img_b64:
+                    self._send_json(400, {"error": "нужно исходное изображение"})
+                    return
+                p = str(body.get("prompt", "")).strip()
+                denoise = float(body.get("denoise", 0.58))
+                steps = _clamp_steps(body.get("steps", DEFAULT_STEPS))
+                cfg = _clamp_cfg(body.get("cfg", DEFAULT_CFG))
+                full_p, use_neg = _build_edit_prompt(p)
+                src = _fit_size(
+                    Image.open(io.BytesIO(base64.b64decode(img_b64))).convert("RGB"),
+                    max_side=_default_max_side(),
+                )
+                seed = _parse_seed(body.get("seed"))
+                g = torch.Generator(DEVICE).manual_seed(seed)
+                with _lock:
+                    with torch.inference_mode():
+                        img = img2img_pipe(
+                            prompt=full_p,
+                            negative_prompt=use_neg,
+                            image=src,
+                            strength=max(0.15, min(0.85, denoise)),
+                            num_inference_steps=steps,
+                            guidance_scale=cfg,
+                            generator=g,
+                        ).images[0]
+                self._send_png(img)
+            except Exception as e:
+                self._send_json(500, {"error": f"sd-node /edit: {type(e).__name__}: {e}"})
             return
 
         self.send_response(404)
         self.end_headers()
+
+    def _send_json(self, status: int, payload: dict) -> None:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
 
     def _send_png(self, img: Image.Image) -> None:
         buf = io.BytesIO()

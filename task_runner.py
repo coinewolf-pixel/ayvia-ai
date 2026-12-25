@@ -246,7 +246,11 @@ def _land_result(task: dict, result: dict) -> None:
     summary = ""
     extra: dict[str, Any] = {"task_id": task["id"], "kind": kind}
     if kind in IMAGE_KINDS:
-        summary = f"[фото:{kind}] {clip(str(prompt), 180)}"
+        caption = clip(str(prompt), 180).strip()
+        if kind in ("edit", "image_edit"):
+            summary = caption or "Правка фото"
+        else:
+            summary = caption or "Фото"
         extra["image"] = True
         extra["mime"] = result.get("mime")
         extra["engine"] = result.get("engine")
