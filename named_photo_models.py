@@ -213,6 +213,20 @@ def list_refs(model_id: str) -> list[dict]:
     return out
 
 
+def get_ref(account_id: str, model_id: str, ref_id: str) -> dict:
+    get_model(account_id, model_id)
+    row = store.query_one(
+        "SELECT id, model_id, path, mime, created_at FROM photo_model_refs "
+        "WHERE id=? AND model_id=?",
+        (ref_id, model_id),
+    )
+    if not row:
+        raise KeyError("ref not found")
+    item = dict(row)
+    item["exists"] = Path(row["path"]).is_file()
+    return item
+
+
 def delete_ref(account_id: str, model_id: str, ref_id: str) -> bool:
     get_model(account_id, model_id)
     row = store.query_one(

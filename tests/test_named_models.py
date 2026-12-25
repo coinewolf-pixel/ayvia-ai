@@ -36,5 +36,9 @@ def test_named_model_crud_and_prompt_resolution(iso_env):
     npm.update_model(uid, m["id"], appearance="короткие рыжие волосы")
     again = npm.get_model(uid, m["id"])
     assert "короткие" in again["appearance"]
+    refs = npm.list_refs(m["id"])
+    assert refs and refs[0]["exists"]
+    fetched = npm.get_ref(uid, m["id"], refs[0]["id"])
+    assert fetched["id"] == refs[0]["id"]
     assert npm.delete_model(uid, m["id"]) is True
     assert npm.list_models(uid) == []
