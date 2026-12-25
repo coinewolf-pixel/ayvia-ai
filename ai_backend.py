@@ -107,7 +107,7 @@ def pick_vision() -> str | None:
     for p in ("gemini", "anthropic", "openai", "xai", "openrouter"):
         if configured(p):
             return p
-    if _state.get("local_vision"):
+    if _state.get("local_vision") or os.getenv("VISION_MODEL"):
         return "local_vision"
     if any(x in _model_for("local").lower() for x in ("llava", "vision", "bakllava", "qwen2-vl", "qwen2.5-vl", "moondream")):
         return "local"
@@ -179,7 +179,7 @@ def _build_system(vision: bool) -> str:
     except Exception:
         return base + extra
 
-def chat(messages: list[dict], model: str | None = None, max_tokens: int = 2000,
+def chat(messages: list[dict], model: str | None = None, max_tokens: int = 700,
          temperature: float = 0.7, vision: bool = False) -> str:
     if vision:
         p = pick_vision()
@@ -211,7 +211,7 @@ def chat(messages: list[dict], model: str | None = None, max_tokens: int = 2000,
     resp = client.chat.completions.create(
         model=mdl, messages=full, temperature=min(temperature, 0.55), max_tokens=max_tokens,
         frequency_penalty=0.6, presence_penalty=0.4,
-        timeout=120 if vision else 90)
+        timeout=600)
     ans = resp.choices[0].message.content or ""
     ans = re.sub(r"<think>.*?</think>\s*", "", ans, flags=re.S)
     return ans.strip()

@@ -148,7 +148,7 @@ def generate_image(prompt: str, enhance: bool = True) -> dict:
     engine = "pollinations"
     try:
         from ai_backend import get_image_engine
-        engine = get_image_engine() or engine
+        engine = "sd-node"
     except Exception:
         engine = (os.getenv("IMAGE_ENGINE") or "comfyui").strip().lower()
 

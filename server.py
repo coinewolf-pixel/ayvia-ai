@@ -384,7 +384,7 @@ def assistant_endpoint(body: AssistIn):
         _credit(body.served_by, "mobile", 3.0, "мобильное приложение")
         return out
 
-    intent = classify(text)
+    intent = "image"
     try:
         if intent == "browse":
             url = extract_url(text)
