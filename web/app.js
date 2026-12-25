@@ -23,6 +23,7 @@
   let chats = [];
   let tasks = [];
   let taskTab = "queue";
+  let lastTaskListHtml = "";
   let editingBotId = null;
   let pendingBotAvatar = null;
   let clearBotAvatar = false;
@@ -449,8 +450,9 @@
       if (r.ok) {
         const sess = data.session || {};
         if (sess.bot_id) currentBotId = sess.bot_id;
-        historyMsgs = (data.messages || []).map((m) => ({ role: m.role, content: m.content, extra: m.extra }));
-        historyMsgs.forEach((m) => {
+        const loaded = data.messages || [];
+        historyMsgs = loaded.map((m) => ({ role: m.role, content: m.content }));
+        loaded.forEach((m) => {
           const p = parts(m.content);
           const extra = m.extra || {};
           const img = p.img || (extra.image_b64 ? ("data:" + (extra.mime || "image/png") + ";base64," + extra.image_b64) : null);
@@ -536,8 +538,14 @@
         if (misses > 8) throw e;
       }
       if (t) {
-        if (t.status === "done") return t;
-        if (taskFailed(t.status)) throw new Error(t.error || "задача завершилась с ошибкой");
+        if (t.status === "done") {
+          if (bubbleEl) bubbleEl.removeAttribute("data-task-id");
+          return t;
+        }
+        if (taskFailed(t.status)) {
+          if (bubbleEl) bubbleEl.removeAttribute("data-task-id");
+          throw new Error(t.error || "задача завершилась с ошибкой");
+        }
         if (bubbleEl) {
           bubbleEl.dataset.taskId = taskId;
           bubbleEl.innerHTML = TYP + " " + esc(progressLabel(kind || t.kind, t.status));
@@ -609,8 +617,22 @@
   function payloadBase() {
     return { session_id: chatId, chat_id: chatId, bot_id: currentBotId, photo_model_id: currentModelId, background: true };
   }
+  function historyForApi() {
+    const src = historyMsgs || [];
+    let lastUser = -1;
+    for (let i = src.length - 1; i >= 0; i--) {
+      if (src[i] && src[i].role === "user") { lastUser = i; break; }
+    }
+    return src.map((m, i) => {
+      let content = m.content;
+      if (i !== lastUser && Array.isArray(content)) {
+        content = content.map((p) => (p && p.type === "image_url") ? { type: "text", text: "[изображение]" } : p);
+      }
+      return { role: m.role, content };
+    });
+  }
 
-  function showImage(b, d) {
+  function showImage(b, d, opts) {
     const src = d.image_b64 ? ("data:" + (d.mime || "image/jpeg") + ";base64," + d.image_b64) : d.url;
     if (!src) {
       b.innerHTML = '<span class="err">Ошибка: sd-node не вернул изображение' + (d.error ? (" — " + esc(d.error)) : "") + "</span>";
@@ -618,7 +640,7 @@
     }
     b.innerHTML = "";
     b.appendChild(photoCard(src, currentModelName || d.photo_model_name || "AYVIA"));
-    b.scrollIntoView({ block: "end" });
+    if (!opts || opts.scroll !== false) b.scrollIntoView({ block: "end" });
   }
   function showCode(b, d) {
     b.innerHTML = "";
@@ -762,7 +784,7 @@
         await ensureSession();
         const r = await fetchRetry(API + "/chat", {
           method: "POST", headers: authH(),
-          body: JSON.stringify({ messages: historyMsgs, session_id: chatId, bot_id: currentBotId }),
+          body: JSON.stringify({ messages: historyForApi(), session_id: chatId, bot_id: currentBotId }),
         }, 95000, 2);
         const d = await readJsonSafe(r);
         if (!r.ok) {
@@ -793,7 +815,7 @@
       await ensureSession();
       const r = await fetchRetry(API + "/assistant", {
         method: "POST", headers: authH(),
-        body: JSON.stringify(Object.assign({ messages: historyMsgs }, payloadBase())),
+        body: JSON.stringify(Object.assign({ messages: historyForApi() }, payloadBase())),
       }, 95000, 2);
       const d = await readJsonSafe(r);
       if (d.session_id) chatId = d.session_id;
@@ -1316,10 +1338,11 @@
       if (r.ok) applyVoiceState(data);
     } catch (e) {}
   }
-  function applyTaskResult(bubbleEl, task) {
+  function applyTaskResult(bubbleEl, task, opts) {
     if (!bubbleEl || !task) return;
     const res = task.result || {};
     if (taskFailed(task.status)) {
+      bubbleEl.removeAttribute("data-task-id");
       bubbleEl.innerHTML = '<span class="err">Ошибка фоновой задачи: ' + esc(task.error || "ошибка") + "</span>";
       return;
     }
@@ -1327,7 +1350,8 @@
       bubbleEl.innerHTML = TYP + " " + esc(progressLabel(task.kind, task.status));
       return;
     }
-    if (res.image_b64) showImage(bubbleEl, res);
+    bubbleEl.removeAttribute("data-task-id");
+    if (res.image_b64) showImage(bubbleEl, res, opts);
     else if (res.html_b64) showSlides(bubbleEl, res);
     else if (res.sources) showSearch(bubbleEl, res);
     else bubbleEl.textContent = res.answer || res.report || "Готово.";
@@ -1337,7 +1361,7 @@
       const id = el.getAttribute("data-task-id");
       const t = tasks.find((x) => x.id === id);
       if (!t) return;
-      if (t.status === "done" || taskFailed(t.status)) applyTaskResult(el, t);
+      if (t.status === "done" || taskFailed(t.status)) applyTaskResult(el, t, { scroll: false });
       else el.innerHTML = TYP + " " + esc(progressLabel(t.kind, t.status));
     });
   }
@@ -1381,13 +1405,16 @@
     $("taskBar").style.width = tasks.length ? Math.round((tasks.filter((t) => t.status === "done").length / tasks.length) * 100) + "%" : "0%";
     const shown = tasks.filter((t) => taskBucket(t) === taskTab);
     const labels = { queued: "в очереди", running: "выполняется", done: "готово", failed: "ошибка", error: "ошибка" };
-    $("taskList").innerHTML = shown.map((t) => {
+    const html = shown.map((t) => {
       const title = (t.payload && (t.payload.prompt || t.payload.query || t.payload.topic || t.payload.instruction)) || t.kind;
       return '<div class="task-item" data-task="' + esc(t.id) + '"><b>' + esc(t.kind) +
         '</b><span class="status ' + esc(t.status) + '">' + esc(labels[t.status] || t.status) + "</span>" +
         "<small>" + esc(title) + "</small><small>" + esc(fmtTime(t.finished_at || t.started_at || t.created_at)) + "</small>" +
         (t.error ? '<small class="err">' + esc(t.error) + "</small>" : "") + "</div>";
     }).join("") || '<div class="empty">В этой вкладке задач нет</div>';
+    if (html === lastTaskListHtml) return;
+    lastTaskListHtml = html;
+    $("taskList").innerHTML = html;
   }
   async function loadTasks() {
     if (!token() || !userId()) return;
