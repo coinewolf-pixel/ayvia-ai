@@ -178,7 +178,10 @@ def edit_image(
         b64 = named["reference_b64"]
     default_denoise = edit_strength(work, named=bool(named))
     denoise = float(os.getenv("SD_EDIT_DENOISE", str(default_denoise)))
-    sd_res = _try_sd_node_edit(b64, eng, denoise=denoise, seed=seed, steps=8, cfg=2.0)
+    sd_res = _try_sd_node_edit(
+        b64, eng, denoise=denoise, seed=seed,
+        steps=_lightning_steps(), cfg=_lightning_cfg(),
+    )
     out = {"prompt": instruction, "enhanced": eng, **sd_res, "type": "image"}
     if named:
         out["photo_model"] = named.get("name")
@@ -186,8 +189,26 @@ def edit_image(
     return out
 
 
+def _lightning_steps() -> int:
+    try:
+        return max(4, min(6, int(os.getenv("SD_STEPS", "6"))))
+    except Exception:
+        return 6
+
+
+def _lightning_cfg() -> float:
+    try:
+        return max(1.0, min(2.0, float(os.getenv("SD_CFG", "1.5"))))
+    except Exception:
+        return 1.5
+
+
 def _try_sd_node(eng: str, seed: int | None = None) -> dict | None:
-    payload: dict = {"prompt": eng}
+    payload: dict = {
+        "prompt": eng,
+        "steps": _lightning_steps(),
+        "cfg": _lightning_cfg(),
+    }
     if seed is not None:
         payload["seed"] = int(seed)
     try:
@@ -235,7 +256,10 @@ def generate_image(
     # Именованная модель с референсом → img2img /edit, иначе txt2img с фикс. seed
     if named and named.get("use_edit") and named.get("reference_b64"):
         denoise = float(os.getenv("SD_IDENTITY_DENOISE", "0.38"))
-        sd_res = _try_sd_node_edit(named["reference_b64"], eng, denoise=denoise, seed=seed)
+        sd_res = _try_sd_node_edit(
+            named["reference_b64"], eng, denoise=denoise, seed=seed,
+            steps=_lightning_steps(), cfg=_lightning_cfg(),
+        )
         return {
             "prompt": prompt, "enhanced": eng, **sd_res,
             "photo_model": named.get("name"), "seed": seed, "type": "image",
