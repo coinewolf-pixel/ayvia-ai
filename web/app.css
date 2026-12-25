@@ -101,9 +101,15 @@ img{max-width:100%}
 .chat-ava img,.bot-ava img,.msg .av img{width:100%;height:100%;object-fit:cover;display:block}
 .bot-ava{width:32px;height:32px;font-size:12px}
 .bot-ava.lg{width:64px;height:64px;font-size:22px}
-.avatar-edit{display:flex;gap:12px;align-items:center;margin-top:10px}
+.avatar-edit{display:flex;gap:12px;align-items:flex-start;margin-top:10px}
 .avatar-edit-fields{flex:1;min-width:0;display:flex;flex-direction:column;gap:6px}
 .avatar-edit-fields input[type=file]{width:100%;color:var(--muted);font-size:12px}
+.gender-row{display:flex;align-items:center;gap:12px;margin-top:8px;flex-wrap:wrap}
+.gender-row label,.check-row{display:flex;align-items:center;gap:6px;color:var(--text);font-size:13px}
+.modal .gender-row input,.modal .check-row input{width:auto;min-width:16px;margin:0;padding:0}
+.tiny{color:var(--muted);font-size:12px}
+#botAvatarStatus{min-height:16px}
+#botAvatarStatus.err{color:var(--danger)}
 .topbar .who{min-width:0;flex:1}
 .topbar h1{font-size:16px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .topbar p{color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -205,7 +211,7 @@ img{max-width:100%}
 
 .overlay{position:fixed;inset:0;background:rgba(5,6,10,.72);z-index:80;display:none;align-items:flex-start;justify-content:center;padding:16px;overflow-x:hidden;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
 .overlay.on{display:flex}
-.modal{width:min(440px,100%);max-height:calc(100dvh - 32px);overflow-x:hidden;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;margin:auto 0;background:var(--card);border:1px solid var(--line);border-radius:18px;padding:18px;box-shadow:var(--shadow)}
+.modal{width:min(480px,100%);max-height:calc(100dvh - 32px);overflow-x:hidden;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;margin:auto 0;background:var(--card);border:1px solid var(--line);border-radius:18px;padding:18px;box-shadow:var(--shadow)}
 .modal h2{font-size:18px;margin-bottom:6px}
 .modal p{color:var(--muted);font-size:13px;margin-bottom:10px}
 .modal .row{display:flex;gap:8px;margin-top:12px}
@@ -213,7 +219,7 @@ img{max-width:100%}
 #authGate .msg{min-height:18px;color:var(--danger);font-size:12px;margin-top:6px}
 
 .drawer-back{display:none;position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:40}
-.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--card);border:1px solid var(--line);padding:10px 14px;border-radius:12px;z-index:90;display:none;font-size:13px}
+.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--card);border:1px solid var(--line);padding:10px 14px;border-radius:12px;z-index:90;display:none;font-size:13px;max-width:min(520px,calc(100vw - 24px))}
 .toast.on{display:block}
 #ayvia-screen-btn{left:16px!important;right:auto!important;bottom:96px!important;z-index:30!important;background:#6C5CE7!important;color:#fff!important}
 #ayvia-screen-panel{z-index:35!important}

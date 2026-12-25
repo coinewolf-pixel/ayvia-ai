@@ -53,12 +53,13 @@ def api_client(iso_env):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from auth_api import router as auth_router
-    from bots_api import router as bots_router
+    from bots_api import router as bots_router, api_router as bots_api_router
     from core_api import router as core_router
 
     app = FastAPI()
     app.include_router(auth_router)
     app.include_router(bots_router)
+    app.include_router(bots_api_router)
     app.include_router(core_router)
     with TestClient(app) as client:
         yield client

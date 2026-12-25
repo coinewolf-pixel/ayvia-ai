@@ -8,6 +8,7 @@ import bots_manager as bm
 from auth_api import current_user, scoped_user_id
 
 router = APIRouter(prefix="/bots", tags=["bots"])
+api_router = APIRouter(tags=["bots"])
 
 
 class CreateBotIn(BaseModel):
@@ -20,6 +21,9 @@ class CreateBotIn(BaseModel):
     bot_id: str | None = None
     uncensored: bool = True
     system_prompt: str | None = None
+    appearance_prompt: str | None = None
+    photo_seed: int | None = None
+    auto_generate_avatar: bool = False
 
 
 class UpdateBotIn(BaseModel):
@@ -31,6 +35,14 @@ class UpdateBotIn(BaseModel):
     voice: str | None = None
     uncensored: bool | None = None
     system_prompt: str | None = None
+    appearance_prompt: str | None = None
+    photo_seed: int | None = None
+
+
+class GenerateAvatarIn(BaseModel):
+    account_id: str | None = None
+    user_id: str | None = None
+    session_id: str | None = None
 
 
 class MemoryIn(BaseModel):
@@ -81,8 +93,18 @@ def create_bot(body: CreateBotIn, user: dict = Depends(current_user)):
         bot_id=body.bot_id,
         uncensored=body.uncensored,
         system_prompt=body.system_prompt,
+        appearance_prompt=body.appearance_prompt,
+        photo_seed=body.photo_seed,
     )
-    return {"ok": True, "bot": meta}
+    out = {"ok": True, "bot": meta}
+    if body.auto_generate_avatar:
+        try:
+            task = bm.enqueue_avatar_generation(uid, meta["bot_id"])
+            out["avatar_task"] = task
+            out["task_id"] = task.get("id")
+        except Exception as e:
+            out["avatar_error"] = str(e)
+    return out
 
 
 @router.get("/{account_id}/{bot_id}")
@@ -109,10 +131,47 @@ def update_bot(account_id: str, bot_id: str, body: UpdateBotIn, user: dict = Dep
                 voice=body.voice,
                 uncensored=body.uncensored,
                 system_prompt=body.system_prompt,
+                appearance_prompt=body.appearance_prompt,
+                photo_seed=body.photo_seed,
             ),
         }
     except KeyError:
         raise HTTPException(404, "бот не найден")
+
+
+def _generate_avatar(uid: str, bot_id: str, session_id: str | None = None) -> dict:
+    try:
+        bm.get_bot(uid, bot_id)
+    except KeyError:
+        raise HTTPException(404, "бот не найден")
+    try:
+        task = bm.enqueue_avatar_generation(uid, bot_id, session_id=session_id)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        raise HTTPException(502, f"не удалось поставить генерацию фото бота: {e}")
+    return {
+        "ok": True,
+        "task": task,
+        "task_id": task.get("id"),
+        "bot_id": bot_id,
+        "user_id": uid,
+        "type": "task",
+    }
+
+
+@router.post("/{account_id}/{bot_id}/generate-avatar")
+def generate_avatar(account_id: str, bot_id: str, body: GenerateAvatarIn | None = None, user: dict = Depends(current_user)):
+    body = body or GenerateAvatarIn()
+    uid = _uid(user, account_id, body.account_id, body.user_id)
+    return _generate_avatar(uid, bot_id, session_id=body.session_id)
+
+
+@api_router.post("/api/bots/{bot_id}/generate-avatar")
+def generate_avatar_api(bot_id: str, body: GenerateAvatarIn | None = None, user: dict = Depends(current_user)):
+    body = body or GenerateAvatarIn()
+    uid = _uid(user, body.account_id, body.user_id)
+    return _generate_avatar(uid, bot_id, session_id=body.session_id)
 
 
 @router.post("/{account_id}/{bot_id}/avatar")

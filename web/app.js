@@ -833,6 +833,10 @@
             b.textContent = a;
             historyMsgs.push({ role: "assistant", content: a });
           }
+          if (res.avatar_assigned && (res.bot_id || currentBotId)) {
+            dropAvatarCache(res.bot_id || currentBotId);
+            await loadBots();
+          }
           refreshHist(); loadTasks();
         } catch (err) {
           b.innerHTML = '<span class="err">Ошибка фоновой задачи: ' + esc(err && err.message || err) + "</span>";
@@ -941,6 +945,101 @@
       setHeader();
     } catch (e) {}
   }
+  function selectedBotGender() {
+    const male = $("botGenderMale");
+    return male && male.checked ? "male" : "female";
+  }
+  function setBotGender(gender) {
+    const g = (gender || "female") === "male" ? "male" : "female";
+    $("botGenderFemale").checked = g === "female";
+    $("botGenderMale").checked = g === "male";
+  }
+  function botFormBody() {
+    const seedRaw = ($("botSeed").value || "").trim();
+    const body = {
+      name: ($("botName").value || "").trim(),
+      style: $("botStyle").value,
+      system_prompt: $("botPersona").value,
+      gender: selectedBotGender(),
+      appearance_prompt: $("botAppearance").value,
+    };
+    if (seedRaw) {
+      const n = parseInt(seedRaw, 10);
+      if (!Number.isFinite(n) || n <= 0) throw new Error("Seed должен быть положительным числом");
+      body.photo_seed = n;
+    }
+    return body;
+  }
+  function setAvatarStatus(text, isError) {
+    const el = $("botAvatarStatus");
+    if (!el) return;
+    el.textContent = text || "";
+    el.classList.toggle("err", !!isError);
+  }
+  function photoGenError(msg) {
+    const t = String(msg || "");
+    if (/sd-node|Connection refused|ConnectError|Errno 111/i.test(t)) {
+      return "Сервис генерации фото сейчас недоступен. Запустите локальный sd-node на порту 7860.";
+    }
+    return t || "не удалось сгенерировать фото бота";
+  }
+  async function refreshBotAvatars(botId) {
+    if (botId) dropAvatarCache(botId);
+    await loadBots();
+    const bot = bots.find((b) => b.bot_id === botId) || currentBot;
+    if (botId && $("botModal").classList.contains("on")) {
+      paintAvatar($("botAvatarPreview"), bot || { name: $("botName").value || "Ф", bot_id: botId, has_avatar: true, updated_at: Date.now() });
+    }
+  }
+  async function waitAvatarTask(taskId, botId) {
+    setAvatarStatus("Генерирую фото бота…", false);
+    startTaskPoll();
+    loadTasks();
+    const done = await waitTask(taskId, null, "image");
+    const res = done.result || {};
+    if (res.avatar_assigned || res.image_b64) {
+      await refreshBotAvatars(botId);
+      setAvatarStatus("Фото бота готово и стоит на аватарке", false);
+      toast("Фото бота поставлено на аватарку");
+    } else {
+      setAvatarStatus("Генерация завершилась без фото", true);
+    }
+    return done;
+  }
+  async function generateBotAvatar() {
+    const name = ($("botName").value || "").trim();
+    if (!name && !editingBotId) { toast("Укажите имя бота"); return; }
+    $("botGenerateAvatarBtn").disabled = true;
+    try {
+      let id = editingBotId;
+      if (!id) {
+        const body = botFormBody();
+        body.auto_generate_avatar = false;
+        const created = await api("/bots", { method: "POST", headers: authH(), body: JSON.stringify(body) });
+        if (!created.r.ok) throw new Error((created.data && created.data.detail) || "не удалось сохранить бота");
+        id = created.data.bot && created.data.bot.bot_id;
+        editingBotId = id;
+      } else {
+        const body = botFormBody();
+        const patched = await api("/bots/" + encodeURIComponent(userId()) + "/" + encodeURIComponent(id), {
+          method: "PATCH", headers: authH(), body: JSON.stringify(body),
+        });
+        if (!patched.r.ok) throw new Error((patched.data && patched.data.detail) || "не удалось сохранить бота");
+      }
+      const queued = await api("/api/bots/" + encodeURIComponent(id) + "/generate-avatar", {
+        method: "POST", headers: authH(), body: JSON.stringify({}),
+      });
+      if (!queued.r.ok) throw new Error((queued.data && queued.data.detail) || "не удалось поставить генерацию фото");
+      const taskId = queued.data.task_id || (queued.data.task && queued.data.task.id);
+      if (!taskId) throw new Error("сервер не вернул task_id");
+      await waitAvatarTask(taskId, id);
+    } catch (e) {
+      const msg = photoGenError((e && e.message) || "не удалось сгенерировать фото бота");
+      setAvatarStatus(msg, true);
+    } finally {
+      $("botGenerateAvatarBtn").disabled = false;
+    }
+  }
   function openBotModal(bot) {
     editingBotId = bot ? bot.bot_id : null;
     pendingBotAvatar = null;
@@ -949,15 +1048,24 @@
     $("botName").value = bot ? (bot.name || "") : "";
     $("botPersona").value = bot ? (bot.system_prompt || "") : "";
     $("botStyle").value = bot ? (bot.style || "") : "";
+    $("botAppearance").value = bot ? (bot.appearance_prompt || "") : "";
+    $("botSeed").value = bot && bot.photo_seed ? String(bot.photo_seed) : "";
+    setBotGender(bot ? bot.gender : "female");
     $("botAvatarFile").value = "";
+    $("botAutoAvatar").checked = true;
+    $("botAutoAvatarWrap").classList.toggle("hidden", !!bot);
+    setAvatarStatus("");
     paintAvatar($("botAvatarPreview"), bot || { name: $("botName").value || "Ф" });
     $("botModal").classList.add("on");
     $("botName").focus();
   }
   async function saveBot() {
-    const name = ($("botName").value || "").trim();
-    if (!name) { toast("Укажите имя бота"); return; }
-    const body = { name, style: $("botStyle").value, system_prompt: $("botPersona").value };
+    let body;
+    try { body = botFormBody(); }
+    catch (e) { toast((e && e.message) || "проверьте поля бота"); return; }
+    if (!body.name) { toast("Укажите имя бота"); return; }
+    const creating = !editingBotId;
+    if (creating) body.auto_generate_avatar = !!($("botAutoAvatar").checked && !pendingBotAvatar);
     let r, data;
     if (editingBotId) {
       ({ r, data } = await api("/bots/" + encodeURIComponent(userId()) + "/" + encodeURIComponent(editingBotId), {
@@ -986,6 +1094,11 @@
     $("botModal").classList.remove("on");
     await loadBots();
     if (id) await selectBot(id);
+    const avatarTaskId = data.task_id || (data.avatar_task && data.avatar_task.id);
+    if (creating && avatarTaskId && id) {
+      toast("Генерирую фото бота и поставлю его на аватарку");
+      waitAvatarTask(avatarTaskId, id).catch((e) => toast(photoGenError((e && e.message) || "фото бота не сгенерировалось")));
+    }
   }
   async function selectBot(id) {
     currentBotId = id;
@@ -1330,6 +1443,7 @@
     $("newBotBtn").onclick = () => openBotModal(null);
     $("botCancelBtn").onclick = () => $("botModal").classList.remove("on");
     $("botSaveBtn").onclick = saveBot;
+    $("botGenerateAvatarBtn").onclick = generateBotAvatar;
     $("botAvatarFile").onchange = (e) => {
       const f = e.target.files[0];
       if (!f) return;

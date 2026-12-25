@@ -255,6 +255,23 @@ def _land_result(task: dict, result: dict) -> None:
 
     summary = ""
     extra: dict[str, Any] = {"task_id": task["id"], "kind": kind}
+    skip_chat = bool(payload.get("skip_chat"))
+    if kind in IMAGE_KINDS and result.get("image_b64") and bot_id:
+        try:
+            import bots_manager as bm
+            assign = bool(payload.get("assign_avatar"))
+            first_self = bool(payload.get("self_photo")) and not bm.has_avatar(acc, bot_id)
+            if assign or first_self:
+                saved_av = bm.assign_generated_avatar(acc, bot_id, result.get("image_b64"))
+                result["avatar_assigned"] = True
+                result["avatar_url"] = saved_av.get("avatar_url")
+                result["reference_image_url"] = saved_av.get("reference_image_url")
+                result["bot_id"] = bot_id
+                extra["avatar_assigned"] = True
+        except Exception as ae:
+            print(f"[tasks] avatar assign: {ae}")
+    if skip_chat:
+        return
     if kind in IMAGE_KINDS:
         caption = clip(str(prompt), 180).strip()
         if kind in ("edit", "image_edit"):
