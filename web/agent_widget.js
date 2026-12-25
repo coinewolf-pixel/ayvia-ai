@@ -104,6 +104,29 @@
     s.style.color = c || "#9ca3af";
   }
 
+  function resetScreen() {
+    if (poll) { clearInterval(poll); poll = null; }
+    const panel = el("ayvia-screen-panel");
+    if (panel) panel.style.display = "none";
+    const img = el("ayvia-a-img");
+    if (img) { img.removeAttribute("src"); img.style.display = "none"; }
+    const empty = el("ayvia-a-empty");
+    if (empty) empty.style.display = "";
+    const logs = el("ayvia-a-logs");
+    if (logs) logs.innerHTML = "";
+    const fin = el("ayvia-a-final");
+    if (fin) { fin.textContent = ""; fin.style.display = "none"; }
+    const more = el("ayvia-a-more");
+    if (more) more.style.display = "none";
+    ["ayvia-a-goal", "ayvia-m-url", "ayvia-m-text"].forEach((id) => {
+      const node = el(id);
+      if (node) node.value = "";
+    });
+    setStatus("Ожидание", "#9ca3af");
+  }
+
+  window.ayviaResetScreen = resetScreen;
+
   function escapeHtml(s) {
     return (s || "").replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
   }
@@ -181,11 +204,15 @@
     try {
       const r = await fetch("/agent/screen", { headers: authHeaders(false) });
       const d = await r.json();
+      const img = el("ayvia-a-img");
       if (d.ok && d.image_b64) {
-        const img = el("ayvia-a-img");
         img.src = "data:" + (d.mime || "image/jpeg") + ";base64," + d.image_b64;
         img.style.display = "block";
         el("ayvia-a-empty").style.display = "none";
+      } else if (img) {
+        img.removeAttribute("src");
+        img.style.display = "none";
+        el("ayvia-a-empty").style.display = "";
       }
     } catch (e) {}
   }

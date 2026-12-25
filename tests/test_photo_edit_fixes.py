@@ -237,4 +237,4 @@ def test_chat_history_hides_internal_photo_tags(iso_env, monkeypatch):
         assert "compressDataUrl" in js
         assert "фото слишком большое" in js
         html = (ROOT / "web" / "app.html").read_text(encoding="utf-8")
-        assert "app.js?v=20261225-7" in html
+        assert "app.js?v=20261225-8" in html

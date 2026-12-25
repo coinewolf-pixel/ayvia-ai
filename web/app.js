@@ -197,6 +197,7 @@
       $("userMeta").textContent = (data.user && data.user.email) || ("id " + String(data.user_id || "").slice(0, 8));
       $("userAva").textContent = (name[0] || "A").toUpperCase();
       showGate(false);
+      if (window.ayviaResetScreen) window.ayviaResetScreen();
       await Promise.all([refreshHist(), loadBots(), loadModels(), loadTasks(), loadCredits(), loadMemory(), checkHealth()]);
       startTaskPoll();
       startHealthPoll();
@@ -214,6 +215,7 @@
     blobCache.forEach((u) => URL.revokeObjectURL(u));
     blobCache.clear();
     $("userMenu").classList.remove("on");
+    if (window.ayviaResetScreen) window.ayviaResetScreen();
     showGate(true);
   }
   async function loadCredits() {
