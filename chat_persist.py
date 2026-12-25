@@ -218,14 +218,84 @@ def memory_block(account_id: str, bot_id: str | None = None, limit: int = 30) ->
     return format_memory(recall(account_id, bot_id=bot_id, limit=limit))
 
 
+def _turn_text(content: Any) -> str:
+    return content_to_text(content).strip()
+
+
+def _dedupe_consecutive(turns: list[dict]) -> list[dict]:
+    out: list[dict] = []
+    for m in turns:
+        role = m.get("role")
+        if role not in ("user", "assistant"):
+            continue
+        item = {"role": role, "content": m.get("content")}
+        if out and out[-1]["role"] == role and _turn_text(out[-1].get("content")) == _turn_text(item.get("content")):
+            continue
+        out.append(item)
+    return out
+
+
+def merge_llm_turns(stored: list[dict], incoming: list[dict] | None) -> list[dict]:
+    """SQLite — источник правды; текущая реплика клиента дописывается без дублей."""
+    stored_turns = _dedupe_consecutive(stored or [])
+    incoming_turns = _dedupe_consecutive(
+        [m for m in (incoming or []) if m.get("role") in ("user", "assistant")]
+    )
+    if not stored_turns:
+        return incoming_turns
+    if not incoming_turns:
+        return stored_turns
+    last_in = incoming_turns[-1]
+    last_st = stored_turns[-1]
+    if last_in.get("role") == "user" and not (
+        last_st.get("role") == "user" and _turn_text(last_st.get("content")) == _turn_text(last_in.get("content"))
+    ):
+        stored_turns.append({"role": "user", "content": last_in.get("content")})
+        return stored_turns
+    # если клиент прислал более полную историю (сервер ещё не успел записать) — берём её
+    if len(incoming_turns) > len(stored_turns):
+        return incoming_turns
+    return stored_turns
+
+
+def messages_for_llm(
+    account_id: str,
+    session_id: str | None,
+    incoming: list[dict] | None,
+    bot_id: str | None = None,
+    limit: int = 80,
+) -> list[dict]:
+    stored: list[dict] = []
+    sid = (session_id or "").strip()
+    acc = (account_id or "").strip()
+    if sid and acc:
+        sess = get_session(sid)
+        if sess and sess.get("account_id") == acc:
+            stored = as_llm_messages(sid, limit=limit)
+    if not stored and bot_id:
+        try:
+            import bots_manager as bm
+            hist = bm.recent_history(acc, bot_id, limit=limit)
+            stored = [
+                {"role": h["role"], "content": h["content"]}
+                for h in hist
+                if h.get("role") in ("user", "assistant")
+            ]
+        except Exception:
+            stored = []
+    return merge_llm_turns(stored, incoming)
+
+
 def packed_for_llm(
     messages: list[dict],
     account_id: str,
     bot_id: str | None = None,
     extra_system: str = "",
+    session_id: str | None = None,
 ) -> list[dict]:
+    turns = messages_for_llm(account_id, session_id, messages, bot_id=bot_id) if session_id or bot_id else messages
     return pack_messages(
-        messages,
+        turns,
         memory_block=memory_block(account_id, bot_id=bot_id),
         extra_system=extra_system,
     )

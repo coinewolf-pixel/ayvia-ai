@@ -36,6 +36,16 @@ def _default_executors() -> None:
         prompt = p.get("prompt") or ""
         if not str(prompt).strip():
             raise RuntimeError("нет prompt для генерации фото")
+        ref = p.get("reference_b64") or ""
+        if ref:
+            from media import edit_image
+            return edit_image(
+                ref,
+                prompt,
+                seed=p.get("seed"),
+                account_id=task.get("account_id"),
+                photo_model_id=p.get("photo_model_id"),
+            )
         return generate_image(
             prompt,
             enhance=p.get("enhance", True),
@@ -187,7 +197,7 @@ def _public(row: dict) -> dict:
         "session_id": row.get("session_id") or "",
         "kind": row["kind"],
         "status": row["status"],
-        "payload": {k: v for k, v in payload.items() if k != "image"},
+        "payload": {k: v for k, v in payload.items() if k not in ("image", "reference_b64")},
         "result": result,
         "error": row.get("error"),
         "created_at": row.get("created_at"),
@@ -286,7 +296,7 @@ def _land_result(task: dict, result: dict) -> None:
         if prompt:
             # не дублируем user, если UI уже записал
             last = cp.load_messages(sid, limit=1)
-            already = last and last[-1].get("role") == "user" and prompt[:40] in str(last[-1].get("content") or "")
+            already = bool(last and last[-1].get("role") == "user")
             if not already:
                 cp.append_message(sid, "user", prompt)
         cp.append_message(sid, "assistant", summary, extra=extra)

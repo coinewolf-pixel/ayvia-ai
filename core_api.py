@@ -78,6 +78,13 @@ class ResolveIn(BaseModel):
     photo_model_id: str | None = None
 
 
+class VoicePrefIn(BaseModel):
+    account_id: str | None = None
+    user_id: str | None = None
+    bot_id: str | None = None
+    voice: str
+
+
 def mount_core(app) -> None:
     from auth_api import router as auth_router
     app.include_router(auth_router)
@@ -97,6 +104,37 @@ def _uid(user: dict, *claimed: str | None) -> str:
     for c in claimed:
         scoped_user_id(user, c)
     return uid
+
+
+@router.get("/voice")
+@router.get("/api/voice")
+def get_voice_state(bot_id: str | None = None, user: dict = Depends(current_user)):
+    from voice_prefs import state_for
+    if bot_id:
+        import bots_manager as bm
+        try:
+            bm.get_bot(user["id"], bot_id)
+        except KeyError:
+            raise HTTPException(404, "бот не найден")
+    return state_for(user["id"], bot_id)
+
+
+@router.post("/voice")
+@router.post("/api/voice")
+def set_voice_state(body: VoicePrefIn, user: dict = Depends(current_user)):
+    uid = _uid(user, body.account_id, body.user_id)
+    from voice_prefs import set_voice, state_for
+    if body.bot_id:
+        import bots_manager as bm
+        try:
+            bm.get_bot(uid, body.bot_id)
+        except KeyError:
+            raise HTTPException(404, "бот не найден")
+    try:
+        set_voice(uid, body.voice, bot_id=body.bot_id)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return state_for(uid, body.bot_id)
 
 
 @router.get("/health")

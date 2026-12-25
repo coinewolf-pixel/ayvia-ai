@@ -127,6 +127,14 @@ CREATE TABLE IF NOT EXISTS media_files (
   created_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_media_user ON media_files(user_id, created_at);
+
+CREATE TABLE IF NOT EXISTS voice_settings (
+  account_id TEXT NOT NULL,
+  bot_id     TEXT NOT NULL DEFAULT '',
+  voice      TEXT NOT NULL,
+  updated_at REAL NOT NULL,
+  PRIMARY KEY (account_id, bot_id)
+);
 """
 
 
