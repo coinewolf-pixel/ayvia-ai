@@ -10,16 +10,16 @@ def test_studio_assets_are_versioned_and_not_cached(iso_env):
     import server
 
     html = (ROOT / "web" / "app.html").read_text(encoding="utf-8")
-    assert 'href="app.css?v=20261225-5"' in html
-    assert 'href="mobile.css?v=20261225-5"' in html
-    assert 'src="app.js?v=20261225-5"' in html
+    assert 'href="app.css?v=20261225-6"' in html
+    assert 'href="mobile.css?v=20261225-6"' in html
+    assert 'src="app.js?v=20261225-6"' in html
 
     with TestClient(server.app) as client:
         page = client.get("/app.html")
         assert page.status_code == 200
         assert "no-store" in (page.headers.get("cache-control") or "").lower()
-        assert "app.css?v=20261225-5" in page.text
-        assert "app.js?v=20261225-5" in page.text
+        assert "app.css?v=20261225-6" in page.text
+        assert "app.js?v=20261225-6" in page.text
 
         css = client.get("/app.css")
         assert css.status_code == 200
@@ -34,7 +34,7 @@ def test_studio_assets_are_versioned_and_not_cached(iso_env):
         assert "no-cache" in mcache
         assert "must-revalidate" in mcache
 
-        js = client.get("/app.js?v=20261225-5")
+        js = client.get("/app.js?v=20261225-6")
         assert js.status_code == 200
         jcache = (js.headers.get("cache-control") or "").lower()
         assert "no-cache" in jcache

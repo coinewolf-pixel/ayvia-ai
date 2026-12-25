@@ -49,6 +49,68 @@
       "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
     }[c]));
   }
+  function visibleCaption(text) {
+    return String(text || "")
+      .replace(/^\[фото:[^\]]+\]\s*/i, "")
+      .replace(/^\[изображение\]\s*/i, "")
+      .trim();
+  }
+  function apiDetail(r, data, fallback) {
+    if (data) {
+      if (typeof data.detail === "string" && data.detail.trim()) return data.detail;
+      if (Array.isArray(data.detail)) {
+        return data.detail.map((x) => (x && (x.msg || x.message)) || JSON.stringify(x)).join("; ");
+      }
+      if (typeof data.error === "string" && data.error.trim()) return data.error;
+    }
+    if (r && r.status === 413) {
+      return "фото слишком большое для сервера. Пришлите JPEG или PNG поменьше.";
+    }
+    if (r && r.status === 401) return "нужна авторизация";
+    if (r && r.status) return (fallback || "ошибка запроса") + " (HTTP " + r.status + ")";
+    return fallback || "ошибка запроса";
+  }
+  function loadImageEl(src) {
+    return new Promise((resolve, reject) => {
+      const im = new Image();
+      im.onload = () => resolve(im);
+      im.onerror = () => reject(new Error("не удалось прочитать фото, сохраните как JPEG или PNG"));
+      im.src = src;
+    });
+  }
+  async function compressDataUrl(src, maxSide, maxChars) {
+    if (!src) return src;
+    const im = await loadImageEl(src);
+    let side = maxSide || 1280;
+    let q = 0.86;
+    const draw = (maxS) => {
+      let w = im.width || 1, h = im.height || 1;
+      const scale = Math.min(1, maxS / Math.max(w, h, 1));
+      w = Math.max(1, Math.round(w * scale));
+      h = Math.max(1, Math.round(h * scale));
+      const c = document.createElement("canvas");
+      c.width = w; c.height = h;
+      c.getContext("2d").drawImage(im, 0, 0, w, h);
+      return c;
+    };
+    let canvas = draw(side);
+    let out = canvas.toDataURL("image/jpeg", q);
+    const limit = maxChars || 680000;
+    while (out.length > limit && (q > 0.52 || side > 640)) {
+      if (q > 0.52) q -= 0.08;
+      else {
+        side = Math.max(640, Math.round(side * 0.85));
+        canvas = draw(side);
+      }
+      out = canvas.toDataURL("image/jpeg", q);
+    }
+    return out;
+  }
+  async function compressFile(file) {
+    const url = URL.createObjectURL(file);
+    try { return await compressDataUrl(url); }
+    finally { URL.revokeObjectURL(url); }
+  }
   function toast(text) {
     const el = $("toast");
     el.textContent = text;
@@ -309,7 +371,8 @@
       im.src = img; im.alt = ""; im.style.cssText = "max-width:220px;border-radius:10px;margin-bottom:8px;display:block";
       bub.appendChild(im);
     }
-    if (text) bub.appendChild(document.createTextNode(text));
+    const shown = visibleCaption(text);
+    if (shown) bub.appendChild(document.createTextNode(shown));
     body.appendChild(bub);
     if (img && role !== "me") body.appendChild(photoCard(img, extra && extra.modelName));
     if (role !== "me") {
@@ -386,7 +449,7 @@
           const p = parts(m.content);
           const extra = m.extra || {};
           const img = p.img || (extra.image_b64 ? ("data:" + (extra.mime || "image/png") + ";base64," + extra.image_b64) : null);
-          bubble(m.role === "user" ? "me" : "ai", p.text || (typeof m.content === "string" ? m.content : ""), img, {
+          bubble(m.role === "user" ? "me" : "ai", visibleCaption(p.text || (typeof m.content === "string" ? m.content : "")), img, {
             modelName: extra.photo_model_name || currentModelName,
           });
         });
@@ -481,7 +544,7 @@
       method: "POST", headers: authH(),
       body: JSON.stringify(body),
     });
-    if (!r.ok) throw new Error((data && data.detail) || "не удалось поставить задачу");
+    if (!r.ok) throw new Error(apiDetail(r, data, "не удалось поставить задачу"));
     const taskId = data.task_id || (data.task && data.task.id);
     if (!taskId) throw new Error("сервер не вернул task_id");
     if (data.session_id) chatId = data.session_id;
@@ -617,7 +680,14 @@
     if (!text && !pendingImg) return;
     if (!token()) { showGate(true); return; }
     if (text) lastPrompt = text;
-    const img = pendingImg;
+    let img = pendingImg;
+    if (img) {
+      try { img = await compressDataUrl(img); }
+      catch (e) {
+        toast((e && e.message) || "не удалось подготовить фото");
+        return;
+      }
+    }
     bubble("me", text, img);
     inp.value = ""; grow(inp); clearPreview();
 
@@ -797,11 +867,15 @@
     $("file").value = "";
     $("input").placeholder = currentBot ? ("Сообщение " + (currentBot.name || "боту") + "…") : "Сообщение AYVIA AI…";
   }
-  function pickImg(e) {
+  async function pickImg(e) {
     const f = e.target.files[0]; if (!f) return;
-    const r = new FileReader();
-    r.onload = () => { pendingImg = r.result; showPreview(); };
-    r.readAsDataURL(f);
+    try {
+      pendingImg = await compressFile(f);
+      showPreview();
+    } catch (err) {
+      pendingImg = null;
+      toast((err && err.message) || "не удалось прочитать фото, сохраните как JPEG или PNG");
+    }
   }
 
   function renderBots() {

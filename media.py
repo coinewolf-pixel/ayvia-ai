@@ -10,6 +10,12 @@ import re
 
 import httpx
 from ai_backend import chat
+from prompt_lang import (
+    build_edit_prompt,
+    build_generate_prompt,
+    edit_strength,
+    translation_keeps_request,
+)
 
 
 class DisallowedContent(Exception):
@@ -44,34 +50,32 @@ def _clean_prompt_flags(p: str) -> str:
 
 
 def _enhance_prompt(prompt: str) -> str:
+    translated = build_generate_prompt(prompt)
     try:
         p = chat([{"role": "user", "content": (
             "Запрос на картинку (возможен транслит). Передай смысл ТОЧНО, не смягчай NSFW. "
             "Добавь качество: photorealistic, highly detailed, natural skin texture, "
             "correct anatomy, sharp focus, 8k. НЕ добавляй чужое лицо/другого человека. "
-            "Верни ТОЛЬКО английский промпт, без кавычек.\n\nЗапрос: " + prompt
+            "Верни ТОЛЬКО английский промпт, без кавычек.\n\nЗапрос: " + translated
         )}], max_tokens=280, temperature=0.25).strip().strip('"').strip()
-        if p and len(p) <= 550:
+        if p and len(p) <= 550 and translation_keeps_request(prompt, p):
             return p
     except Exception:
         pass
-    return prompt
+    return translated
 
 
 def _enhance_edit_prompt(instruction: str) -> str:
-    """Промпт для img2img: жёсткий identity lock."""
-    base = (
-        f"{instruction}. same person, same face, same identity, preserve facial features, "
-        "preserve body proportions, natural skin, no face morph, no different person, "
-        "photorealistic, highly detailed"
-    )
+    """Промпт для img2img: жёсткий identity lock и явное требуемое изменение."""
+    base = build_edit_prompt(instruction)
     try:
         p = chat([{"role": "user", "content": (
             "Составь ENGLISH img2img prompt. MUST keep the same face and person. "
-            "Change ONLY what is asked. Add: same face, identity lock, natural skin. "
-            "Return ONLY the prompt.\n\nEdit request: " + instruction
+            "Change ONLY what is asked, and keep the requested object/clothes/background "
+            "explicitly visible in the prompt. Add: same face, identity lock, natural skin. "
+            "Return ONLY the prompt.\n\nEdit request: " + build_generate_prompt(instruction)
         )}], max_tokens=200, temperature=0.2).strip().strip('"').strip()
-        if p and "face" in p.lower():
+        if p and "face" in p.lower() and translation_keeps_request(instruction, p):
             return p[:500]
     except Exception:
         pass
@@ -116,12 +120,18 @@ def _resolve_named(
 def _try_sd_node_edit(
     b64: str,
     eng: str,
-    denoise: float = 0.45,
+    denoise: float = 0.55,
     seed: int | None = None,
+    steps: int | None = None,
+    cfg: float | None = None,
 ) -> dict | None:
     payload: dict = {"image_b64": b64, "prompt": eng, "denoise": denoise}
     if seed is not None:
         payload["seed"] = int(seed)
+    if steps is not None:
+        payload["steps"] = int(steps)
+    if cfg is not None:
+        payload["cfg"] = float(cfg)
     try:
         r = _http().post(f"{_sd_url()}/edit", json=payload, timeout=_sd_timeout())
         r.raise_for_status()
@@ -166,8 +176,9 @@ def edit_image(
     b64 = image_url.split(",")[-1] if "," in image_url else image_url
     if named and named.get("reference_b64") and not b64:
         b64 = named["reference_b64"]
-    denoise = float(os.getenv("SD_EDIT_DENOISE", "0.42" if named else "0.45"))
-    sd_res = _try_sd_node_edit(b64, eng, denoise=denoise, seed=seed)
+    default_denoise = edit_strength(work, named=bool(named))
+    denoise = float(os.getenv("SD_EDIT_DENOISE", str(default_denoise)))
+    sd_res = _try_sd_node_edit(b64, eng, denoise=denoise, seed=seed, steps=8, cfg=2.0)
     out = {"prompt": instruction, "enhanced": eng, **sd_res, "type": "image"}
     if named:
         out["photo_model"] = named.get("name")
@@ -218,7 +229,8 @@ def generate_image(
     if named and named.get("seed") is not None and seed is None:
         seed = int(named["seed"])
     clean_p = _clean_prompt_flags(work)
-    eng = _clean_prompt_flags(_enhance_prompt(clean_p)) if enhance else clean_p
+    translated = build_generate_prompt(clean_p)
+    eng = _clean_prompt_flags(_enhance_prompt(translated)) if enhance else translated
 
     # Именованная модель с референсом → img2img /edit, иначе txt2img с фикс. seed
     if named and named.get("use_edit") and named.get("reference_b64"):

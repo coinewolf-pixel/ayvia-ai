@@ -41,6 +41,8 @@ def enqueue_photo(
             raise ValueError("нужна инструкция для редактирования фото")
         body["instruction"] = instruction
         body.setdefault("prompt", instruction)
+        from image_prep import maybe_normalize_payload_image
+        body = maybe_normalize_payload_image(body)
     sid = (session_id or chat_id or "").strip() or None
     return tr.enqueue(account_id, k, body, bot_id=bot_id, session_id=sid)
 

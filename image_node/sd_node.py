@@ -120,6 +120,16 @@ def _build_prompt(p: str) -> tuple[str, str, bool]:
     )
 
 
+def _build_edit_prompt(p: str) -> tuple[str, str]:
+    """Правка: сначала само изменение, потом identity/качество. CLIP режет хвост."""
+    short_p = " ".join((p or "").split()[:72])
+    return (
+        f"{short_p}, clearly visible requested change, same person, same face, "
+        "RAW photo, photorealistic, natural skin, detailed eyes",
+        NEG,
+    )
+
+
 def _parse_seed(raw) -> int:
     try:
         if raw is None or str(raw).strip() == "":
@@ -229,40 +239,50 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if self.path == "/edit":
-            img_b64 = str(body.get("image_b64", "")).strip()
-            if "," in img_b64:
-                img_b64 = img_b64.split(",", 1)[1]
-            if not img_b64:
-                self.send_response(400)
-                self.end_headers()
-                return
-            p = str(body.get("prompt", "")).strip()
-            denoise = float(body.get("denoise", 0.45))
-            steps = int(body.get("steps", DEFAULT_STEPS))
-            cfg = float(body.get("cfg", DEFAULT_CFG))
-            full_p, use_neg, _is_col = _build_prompt(p)
-            src = _fit_size(
-                Image.open(io.BytesIO(base64.b64decode(img_b64))).convert("RGB"),
-                max_side=_default_max_side(),
-            )
-            seed = _parse_seed(body.get("seed"))
-            g = torch.Generator(DEVICE).manual_seed(seed)
-            with _lock:
-                with torch.inference_mode():
-                    img = img2img_pipe(
-                        prompt=full_p,
-                        negative_prompt=use_neg,
-                        image=src,
-                        strength=max(0.15, min(0.85, denoise)),
-                        num_inference_steps=steps,
-                        guidance_scale=cfg,
-                        generator=g,
-                    ).images[0]
-            self._send_png(img)
+            try:
+                img_b64 = str(body.get("image_b64", "")).strip()
+                if "," in img_b64:
+                    img_b64 = img_b64.split(",", 1)[1]
+                if not img_b64:
+                    self._send_json(400, {"error": "нужно исходное изображение"})
+                    return
+                p = str(body.get("prompt", "")).strip()
+                denoise = float(body.get("denoise", 0.58))
+                steps = int(body.get("steps", max(DEFAULT_STEPS, 8)))
+                cfg = float(body.get("cfg", DEFAULT_CFG))
+                full_p, use_neg = _build_edit_prompt(p)
+                src = _fit_size(
+                    Image.open(io.BytesIO(base64.b64decode(img_b64))).convert("RGB"),
+                    max_side=_default_max_side(),
+                )
+                seed = _parse_seed(body.get("seed"))
+                g = torch.Generator(DEVICE).manual_seed(seed)
+                with _lock:
+                    with torch.inference_mode():
+                        img = img2img_pipe(
+                            prompt=full_p,
+                            negative_prompt=use_neg,
+                            image=src,
+                            strength=max(0.15, min(0.85, denoise)),
+                            num_inference_steps=max(4, steps),
+                            guidance_scale=cfg,
+                            generator=g,
+                        ).images[0]
+                self._send_png(img)
+            except Exception as e:
+                self._send_json(500, {"error": f"sd-node /edit: {type(e).__name__}: {e}"})
             return
 
         self.send_response(404)
         self.end_headers()
+
+    def _send_json(self, status: int, payload: dict) -> None:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
 
     def _send_png(self, img: Image.Image) -> None:
         buf = io.BytesIO()
