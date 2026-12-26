@@ -25,8 +25,10 @@ _APPEARANCE_PREFIX = re.compile(
 )
 _SELF_PHOTO = re.compile(
     r"("
-    r"себя|сво[её]\s+фото|свое\s+фото|svoe\s+foto|svoyo\s+foto|svoye\s+foto|"
-    r"tvoyo\s+foto|tvoe\s+foto|тво[её]\s+фото|твое\s+фото|"
+    r"себя|сво[еёю]\s+фот|свое\s+фото|свою\s+фотк|svoe\s+foto|svoyo\s+foto|svoye\s+foto|"
+    r"svoyu\s+fotk|tvoyo\s+foto|tvoe\s+foto|тво[её]\s+фото|твое\s+фото|"
+    r"(tvai|tvoi|твои).{0,48}(fotk|foto|фот|селфи|selfi|selfie)|"
+    r"(fotk|foto|фот|селфи|selfi).{0,24}(tvai|tvoi|твои)|"
     r"покажи\s+себя|pokaji\s+sebya|pokazhi\s+sebya|pokaji\s+sebia|"
     r"селфи|selfie|selfi|"
     r"est\s+u\s+teb|есть\s+у\s+теб|"
@@ -46,11 +48,12 @@ _OBJECT_PHOTO = re.compile(
 )
 _PHOTO_FILLER = re.compile(
     r"\b("
-    r"est|u|tebya|tebia|tebja|foto|photo|picture|pic|atpravlya|atprav|otprav|"
-    r"otpravlya|prishli|prishl|skini|skin|pokaji|pokazhi|pokaz|day|sdelay|sdelai|"
-    r"narisuy|selfie|selfi|sebya|sebia|svoe|svoyo|svoye|tvoyo|tvoe|"
-    r"есть|тебя|фото|фотку|фотки|отправь|отправьте|пришли|скинь|покажи|дай|"
-    r"сделай|нарисуй|селфи|себя|своё|свое|твоё|твое|пожалуйста|please"
+    r"est|u|tebya|tebia|tebja|foto|fota|fotki|fotku|fotka|fotok|photo|photos|picture|pic|"
+    r"atpravlya|atprav|otprav|otpravlay|otprvlay|otpravlai|"
+    r"otpravlya|prishli|prishl|skini|skin|skidivay|skidyvay|pokaji|pokazhi|pokaz|day|sdelay|sdelai|"
+    r"narisuy|selfie|selfi|sebya|sebia|svoe|svoyo|svoye|svoyu|tvoyo|tvoe|tvai|tvoi|"
+    r"есть|тебя|фото|фотку|фотки|фотка|отправь|отправьте|пришли|скинь|скидывай|покажи|дай|"
+    r"сделай|нарисуй|селфи|себя|своё|свое|свою|твоё|твое|твои|пожалуйста|please"
     r")\b",
     re.I,
 )

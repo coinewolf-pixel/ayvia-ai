@@ -263,8 +263,43 @@ def bot_chat(account_id: str, bot_id: str, body: BotChatIn, user: dict = Depends
         bm.get_bot(uid, bot_id)
     except KeyError:
         raise HTTPException(404, "бот не найден")
-    from intent import wants_screen_agent, wants_web_search
-    from router import extract_url
+    from intent import wants_photo_request, wants_screen_agent, wants_web_search
+    from router import classify, extract_url
+
+    photo_ask = bool(text) and (wants_photo_request(text) or classify(text) == "image")
+    if photo_ask:
+        from server import _bot_photo_payload
+        import bg_tasks
+
+        try:
+            bm.maybe_absorb_appearance(uid, bot_id, text)
+        except Exception:
+            pass
+        try:
+            payload = _bot_photo_payload(uid, bot_id, text, None)
+            task = bg_tasks.enqueue_photo(uid, "image", payload, bot_id=bot_id)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        except Exception as e:
+            raise HTTPException(502, f"не удалось поставить задачу: {e}")
+        try:
+            bm.append_history(uid, bot_id, "user", text)
+        except Exception:
+            pass
+        try:
+            meta = bm.get_bot(uid, bot_id)
+            voice = meta.get("voice") or "irina"
+        except Exception:
+            voice = "irina"
+        return {
+            "ok": True,
+            "type": "task",
+            "task": task,
+            "task_id": task.get("id"),
+            "bot_id": bot_id,
+            "voice": voice,
+            "user_id": uid,
+        }
 
     if text and (wants_screen_agent(text) or wants_web_search(text) or extract_url(text)):
         from autonomous_agent import start_for_user

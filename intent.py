@@ -3,21 +3,29 @@ from __future__ import annotations
 import re
 
 _PHOTO_WORD = re.compile(
-    r"(\bfoto\b|\bphoto\b|\bpicture\b|\bpic\b|\bselfie\b|"
-    r"фото|фотк|снимок|селфи|картинк)",
+    r"("
+    r"\b(foto|fota|fotk\w*|photo|photos|picture|pictures|pic|pics|"
+    r"selfie|selfies|selfi|portret\w*|portrait|portraits|avatar|avatars|"
+    r"kartink\w*|izobrajen\w*|izobrazhen\w*)\b|"
+    r"фото|фотк|снимок|снимк|селфи|картинк|портрет|аватар|изображен"
+    r")",
     re.I,
 )
 _SEND_OR_MAKE = re.compile(
-    r"(atprav|otprav|отправ|prishl|пришл|skin(i|ь)?|скинь|скин|"
-    r"pokaji|pokazhi|pokaji|pokaz|покаж|дай\b|\bday\b|"
-    r"sdelay|sdelai|сделай|сделать|narisuy|нарисуй|generi|"
-    r"sbros|скидывай|кинь|kinь|\bkin\b)",
+    r"(atprav|otprav|otprvl|отправ|prishl|пришл|skin(i|ь)?|скинь|скин|"
+    r"skidivay|skidyvay|skidyvai|скидывай|"
+    r"pokaji|pokazhi|pokaz|покаж|дай\b|\bday\b|"
+    r"sdelay|sdelai|сделай|сделать|narisuy|нарисуй|generi|сгенер|"
+    r"sbros|кинь|kinь|\bkin\b|"
+    r"\b(send|show|generate|draw|paint|render)\b)",
     re.I,
 )
 _ASK_PHOTO = re.compile(
     r"(est\s+u\s+teb[ya]|есть\s+у\s+теб|"
     r"tvoyo\s+foto|tvoe\s+foto|тво[её]\s+фото|сво[её]\s+фото|svoe\s+foto|svoyo\s+foto|"
-    r"moe\s+foto|мо[её]\s+фото|foto\s+atprav|foto\s+otprav)",
+    r"(tvai|tvoi|твои).{0,48}(fotk|foto|фот)|svoyu\s+fotk|свою\s+фотк|"
+    r"moe\s+foto|мо[её]\s+фото|foto\s+atprav|foto\s+otprav|"
+    r"your\s+photos?)",
     re.I,
 )
 _PHOTO_QUESTION_ABOUT = re.compile(
@@ -54,8 +62,8 @@ def wants_photo_request(text: str) -> bool:
         return False
     if _ASK_PHOTO.search(t) or _SEND_OR_MAKE.search(t):
         return True
-    # голое «фото девушки» / «foto» в короткой просьбе
-    if re.search(r"\b(foto|photo)\b", t, re.I) or re.search(r"фото", t, re.I):
+    # голое «фото девушки» / «fotki» / «портрет» / «селфи» в короткой просьбе
+    if has_photo:
         if re.match(r"^(что|как|why|what|how)\b", t, re.I):
             return False
         return True
