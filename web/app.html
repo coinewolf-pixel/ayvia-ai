@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>AYVIA AI</title>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="app.css?v=20261225-10">
+<link rel="stylesheet" href="app.css?v=20261226-1">
 <link rel="stylesheet" href="mobile.css?v=20261225-10">
 </head>
 <body>
@@ -232,8 +232,29 @@
   </div>
 </div>
 
+<div class="overlay task-viewer" id="taskViewer" data-testid="task-viewer" role="dialog" aria-modal="true" aria-labelledby="taskViewerTitle" aria-hidden="true">
+  <div class="modal task-viewer-modal">
+    <div class="task-viewer-h">
+      <div>
+        <h2 id="taskViewerTitle">Результат задачи</h2>
+        <p id="taskViewerMeta" data-testid="task-viewer-meta"></p>
+      </div>
+      <button class="iconbtn" id="taskViewerClose" data-testid="task-viewer-close" type="button" aria-label="Закрыть" title="Закрыть">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <p class="task-viewer-prompt" id="taskViewerPrompt" data-testid="task-viewer-prompt"></p>
+    <div class="task-viewer-body" id="taskViewerBody" data-testid="task-viewer-body"></div>
+    <div class="row task-viewer-acts" id="taskViewerActs">
+      <button class="ghost" id="taskViewerDownload" data-testid="task-viewer-download" type="button">Скачать</button>
+      <button class="ghost" id="taskViewerEdit" data-testid="task-viewer-edit" type="button">Править</button>
+      <button class="primary" id="taskViewerOpenChat" data-testid="task-viewer-open-chat" type="button">Открыть чат задачи</button>
+    </div>
+  </div>
+</div>
+
 <div class="toast" id="toast"></div>
-<script src="app.js?v=20261225-12"></script>
+<script src="app.js?v=20261226-1"></script>
 <script src="agent_widget.js?v=20261225-12"></script>
 </body>
 </html>

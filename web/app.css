@@ -207,6 +207,7 @@ img{max-width:100%}
 .status.done{color:var(--emerald)}
 .status.failed{color:var(--danger)}
 .task-detail{margin-top:8px;font-size:12px;color:var(--muted);white-space:pre-wrap}
+.task-detail:empty{display:none}
 .task-detail img{margin-top:8px;border-radius:10px}
 
 .overlay{position:fixed;inset:0;background:rgba(5,6,10,.72);z-index:80;display:none;align-items:flex-start;justify-content:center;padding:16px;overflow-x:hidden;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
@@ -216,6 +217,18 @@ img{max-width:100%}
 .modal p{color:var(--muted);font-size:13px;margin-bottom:10px}
 .modal .row{display:flex;gap:8px;margin-top:12px}
 .modal .row button{flex:1}
+.overlay.task-viewer{align-items:center;padding:20px;background:rgba(5,6,10,.84);z-index:86}
+.task-viewer-modal{width:min(760px,100%);padding:16px;background:#0C0F16;border-color:rgba(255,255,255,.1)}
+.task-viewer-h{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.task-viewer-h h2{margin-bottom:4px}
+.task-viewer-h p{margin-bottom:0}
+.task-viewer-prompt{color:var(--muted);font-size:13px;margin:10px 0 12px;white-space:pre-wrap;word-break:break-word;max-height:4.8em;overflow:auto}
+.task-viewer-body{display:flex;align-items:center;justify-content:center;min-height:140px;background:#090B10;border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.task-viewer-body img{display:block;max-width:100%;max-height:75vh;width:auto;height:auto;object-fit:contain;background:#090B10}
+.task-viewer-text{width:100%;padding:14px;white-space:pre-wrap;word-break:break-word;color:var(--text);font-size:14px;line-height:1.5;max-height:75vh;overflow:auto}
+.task-viewer-acts{flex-wrap:wrap}
+.task-viewer-acts button{white-space:nowrap}
+.task-viewer-acts button.hidden{display:none}
 #authGate .msg{min-height:18px;color:var(--danger);font-size:12px;margin-top:6px}
 
 .drawer-back{display:none;position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:40}
@@ -265,4 +278,6 @@ img{max-width:100%}
 }
 @media (max-width:520px){
   .welcome h2{font-size:22px}
+  .task-viewer-acts{flex-direction:column}
+  .task-viewer-acts button{width:100%}
 }
