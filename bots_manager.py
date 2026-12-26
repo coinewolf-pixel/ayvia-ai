@@ -436,6 +436,10 @@ def system_for_bot(account_id: str, bot_id: str) -> str:
         f"Ты — бот «{name}» (id={bot_id}). О тебе говорят «{pron}», роль/пол: {gender}. "
         f"Стиль: {style}. Всегда отвечай от лица этого бота, не путай с другими.\n"
         f"{voice_hint}\n"
+        "Отвечай естественным русским языком. Понимай разговорный русский и "
+        "армянский латинский транслит (inch ka, barev, vonc es, privet и похожие фразы) "
+        "и отвечай по-русски. Никогда не выводи китайские, японские или другие "
+        "CJK-символы, если пользователь сам не писал по-китайски. "
         "Отвечай на языке пользователя, включая русский транслит. "
         "Умеешь: чат, задачи, память, подсказки по коду/фото/поиску.\n"
         "Если пользователь просит открыть сайт, найти что-то в браузере, скачать файл "
@@ -471,18 +475,22 @@ def chat_as_bot(
     get_bot(account_id, bot_id)
     system = system_for_bot(account_id, bot_id)
 
-    user_text = ""
-    incoming_users = []
-    for m in messages:
-        if m.get("role") == "user" and isinstance(m.get("content"), str):
-            incoming_users.append(m["content"])
-    if incoming_users:
-        user_text = incoming_users[-1]
-        if user_text:
-            try:
-                maybe_absorb_appearance(account_id, bot_id, user_text)
-            except Exception:
-                pass
+    from reply_guard import (
+        VISION_FAIL_RU,
+        last_user_text,
+        messages_have_image,
+        persist_user_caption,
+        prepare_image_messages,
+    )
+
+    incoming = prepare_image_messages(messages)
+    has_img = messages_have_image(incoming)
+    user_text = persist_user_caption(incoming, last_user_text(incoming))
+    if user_text and user_text != "[фото]":
+        try:
+            maybe_absorb_appearance(account_id, bot_id, user_text)
+        except Exception:
+            pass
 
     sid = (session_id or "").strip() or None
     if not sid:
@@ -490,13 +498,20 @@ def chat_as_bot(
             sid = _bot_session(account_id, bot_id)["id"]
         except Exception:
             sid = None
-    turns = cp.messages_for_llm(account_id, sid, messages, bot_id=bot_id, limit=80)
+    turns = cp.messages_for_llm(account_id, sid, incoming, bot_id=bot_id, limit=80)
+    turns = prepare_image_messages(turns)
     packed = pack_messages(
         [{"role": "system", "content": system}, *turns],
         extra_system="",
         memory_block="",
     )
-    answer = core_chat(packed, max_tokens=max_tokens)
+    try:
+        answer = core_chat(packed, max_tokens=max_tokens, vision=has_img)
+    except Exception:
+        if has_img:
+            answer = VISION_FAIL_RU
+        else:
+            raise
 
     if persist:
         if sid:

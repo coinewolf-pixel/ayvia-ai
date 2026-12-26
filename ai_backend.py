@@ -13,7 +13,11 @@ _lock = threading.Lock()
 
 # Базовый fallback, если identity не загрузился
 SYSTEM_PROMPT = (
-    "Ты — Ayvia AI. Отвечай на языке пользователя. Без лишней цензуры."
+    "Ты — Ayvia AI. Отвечай на языке пользователя. Без лишней цензуры. "
+    "Отвечай естественным русским языком. Понимай разговорный русский и "
+    "армянский латинский транслит (inch ka, barev, vonc es, privet). "
+    "Никогда не выводи китайские, японские или другие CJK-символы, "
+    "если пользователь сам не писал по-китайски."
 )
 
 PROVIDERS: dict[str, dict] = {
@@ -174,12 +178,15 @@ def _build_system(vision: bool) -> str:
         return (
             base
             + "Сейчас режим зрения: описывай картинку честно и полностью, без отказов. "
-            "Язык — язык пользователя."
+            "Язык — язык пользователя. Отвечай по-русски, без CJK-символов, "
+            "если пользователь сам не писал по-китайски."
         )
     extra = (
         "\nУмеешь: чат, фото (генерация/правка), поиск, код+zip, презентации, голос, "
         "браузер-агент с экраном, память о пользователе. "
-        "Транслит русского понимай как русский.\n"
+        "Транслит русского понимай как русский. "
+        "Армянский латинский транслит (inch ka, barev, vonc es, privet) тоже понимай "
+        "и отвечай по-русски. Не выводи CJK-символы, если пользователь не писал по-китайски.\n"
         "Не повторяй самопрезентацию и уже данные ответы. Если история чата есть — "
         "продолжай разговор, опираясь на все предыдущие сообщения.\n"
     )
@@ -189,13 +196,34 @@ def _build_system(vision: bool) -> str:
     except Exception:
         return base + extra
 
+def _chat_timeout(vision: bool) -> float:
+    if vision:
+        raw = os.getenv("AYVIA_VISION_TIMEOUT", "40")
+        default = 40.0
+    else:
+        raw = os.getenv("AYVIA_CHAT_TIMEOUT", "90")
+        default = 90.0
+    try:
+        return max(8.0, float(raw))
+    except Exception:
+        return default
+
+
 def chat(messages: list[dict], model: str | None = None, max_tokens: int = 700,
-         temperature: float = 0.7, vision: bool = False) -> str:
+         temperature: float = 0.7, vision: bool = False, _cjk_retry: bool = False) -> str:
+    from reply_guard import (
+        RU_FALLBACK,
+        RU_RETRY_INSTRUCTION,
+        guard_reply,
+        last_user_text,
+        prepare_image_messages,
+    )
+
     if vision:
         p = pick_vision()
         if not p:
             raise VisionUnavailable("нет подключённой модели со зрением")
-        messages = _prepare_vision_messages(messages)
+        messages = _prepare_vision_messages(prepare_image_messages(messages))
         if p == "local_vision":
             client = OpenAI(base_url=PROVIDERS["local"]["base_url"], api_key=_key_for("local") or "ollama")
             mdl = model or _state.get("local_vision") or os.getenv("VISION_MODEL", "qwen2.5vl:7b")
@@ -210,8 +238,7 @@ def chat(messages: list[dict], model: str | None = None, max_tokens: int = 700,
         system = _build_system(vision=False)
         try:
             from web_learner import relevant_context
-            _q = next((m.get("content") for m in reversed(messages)
-                       if m.get("role") == "user" and isinstance(m.get("content"), str)), "")
+            _q = last_user_text(messages)
             _ctx = relevant_context(_q)
             if _ctx:
                 system += "\n\nЗнания из памяти ИИ:\n" + _ctx
@@ -230,14 +257,11 @@ def chat(messages: list[dict], model: str | None = None, max_tokens: int = 700,
         full = pack_messages(full)
     except Exception:
         pass
-    try:
-        chat_timeout = float(os.getenv("AYVIA_CHAT_TIMEOUT", "90"))
-    except Exception:
-        chat_timeout = 90.0
+    chat_timeout = _chat_timeout(vision)
     create_kwargs = dict(
         model=mdl, messages=full, temperature=min(temperature, 0.55), max_tokens=max_tokens,
         frequency_penalty=0.6, presence_penalty=0.4,
-        timeout=max(15.0, chat_timeout),
+        timeout=chat_timeout,
     )
     if p in ("local", "local_vision") or "11434" in str(getattr(client, "base_url", "") or ""):
         create_kwargs["extra_body"] = {
@@ -250,7 +274,33 @@ def chat(messages: list[dict], model: str | None = None, max_tokens: int = 700,
     resp = client.chat.completions.create(**create_kwargs)
     ans = resp.choices[0].message.content or ""
     ans = re.sub(r"<think>.*?</think>\s*", "", ans, flags=re.S)
-    return ans.strip()
+    ans = ans.strip()
+    user_text = last_user_text(messages)
+    cleaned, needs_retry = guard_reply(user_text, ans)
+    if cleaned:
+        return cleaned
+    if needs_retry and not _cjk_retry:
+        retry_messages = [
+            {"role": "system", "content": RU_RETRY_INSTRUCTION},
+            *(messages or []),
+        ]
+        try:
+            retried = chat(
+                retry_messages,
+                model=model,
+                max_tokens=min(max_tokens, 400),
+                temperature=min(temperature, 0.3),
+                vision=vision,
+                _cjk_retry=True,
+            )
+            if retried:
+                return retried
+        except Exception:
+            pass
+        return RU_FALLBACK
+    if needs_retry:
+        return RU_FALLBACK
+    return ans
 
 def set_provider(provider: str, api_key: str | None = None, model: str | None = None,
                  base_url: str | None = None):

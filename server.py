@@ -212,12 +212,22 @@ class ModelIn(BaseModel):
     api_key: str | None = None
     model: str | None = None
 
+def _last_user_message(messages: list[dict]) -> dict | None:
+    for m in reversed(messages or []):
+        if m.get("role") == "user":
+            return m
+    return None
+
+
+def _content_has_image(content) -> bool:
+    if isinstance(content, list) and any(isinstance(p, dict) and p.get("type") == "image_url" for p in content):
+        return True
+    return isinstance(content, str) and content.startswith("data:image")
+
+
 def _has_image(messages: list[dict]) -> bool:
-    for m in messages:
-        c = m.get("content")
-        if isinstance(c, list) and any(isinstance(p, dict) and p.get("type") == "image_url" for p in c):
-            return True
-    return False
+    last = _last_user_message(messages)
+    return bool(last) and _content_has_image(last.get("content"))
 
 def _strip_images(messages: list[dict]) -> list[dict]:
     out = []
@@ -289,18 +299,18 @@ def _wants_photo_edit(text: str) -> bool:
 
 
 def _last_user_image(messages: list[dict]) -> str | None:
-    for m in reversed(messages or []):
-        if m.get("role") != "user":
-            continue
-        c = m.get("content")
-        if isinstance(c, list):
-            for p in c:
-                if isinstance(p, dict) and p.get("type") == "image_url":
-                    url = ((p.get("image_url") or {}) if isinstance(p.get("image_url"), dict) else {}).get("url")
-                    if url:
-                        return url
-        elif isinstance(c, str) and c.startswith("data:image"):
-            return c
+    last = _last_user_message(messages)
+    if not last:
+        return None
+    c = last.get("content")
+    if isinstance(c, list):
+        for p in c:
+            if isinstance(p, dict) and p.get("type") == "image_url":
+                url = ((p.get("image_url") or {}) if isinstance(p.get("image_url"), dict) else {}).get("url")
+                if url:
+                    return url
+    elif isinstance(c, str) and c.startswith("data:image"):
+        return c
     return None
 
 
@@ -364,26 +374,49 @@ def _persist_assistant(uid: str, body, user_text: str, answer_obj) -> str | None
 @app.post("/chat")
 def chat_endpoint(body: ChatIn, user: dict = Depends(current_user)):
     uid = _account(body, user)
+    from reply_guard import prepare_image_messages
+
+    has_img = _has_image(body.messages)
+    caption = _image_caption(body.messages)
     try:
-        has_img = _has_image(body.messages)
-        msgs = body.messages
+        msgs = prepare_image_messages(body.messages)
         try:
             import chat_persist as cp
             msgs = cp.packed_for_llm(
-                body.messages, uid, bot_id=body.bot_id, session_id=_session_id(body),
+                msgs, uid, bot_id=body.bot_id, session_id=_session_id(body),
             )
+            msgs = prepare_image_messages(msgs)
         except Exception:
-            msgs = body.messages
-        answer = chat(msgs, vision=has_img)
-        if not answer or not str(answer).strip():
-            answer = "(модель вернула пустой ответ)"
+            msgs = prepare_image_messages(body.messages)
+        if has_img:
+            if body.bot_id:
+                try:
+                    import bots_manager as bm
+                    bm.get_bot(uid, body.bot_id)
+                except KeyError:
+                    raise HTTPException(404, "бот не найден")
+            answer = _safe_image_answer(uid, body, msgs)
+        else:
+            answer = chat(msgs, vision=False)
+            if not answer or not str(answer).strip():
+                answer = "(модель вернула пустой ответ)"
     except VisionUnavailable as e:
-        raise HTTPException(400, f"Нет модели со зрением: {e}")
+        if has_img:
+            from reply_guard import VISION_FAIL_RU
+            answer = VISION_FAIL_RU
+        else:
+            raise HTTPException(400, f"Нет модели со зрением: {e}")
+    except HTTPException:
+        raise
     except Exception as e:
         print(f"[/chat] ERROR: {type(e).__name__}: {e}")
-        raise HTTPException(502, f"ошибка модели: {type(e).__name__}: {e}")
+        if has_img:
+            from reply_guard import VISION_FAIL_RU
+            answer = VISION_FAIL_RU
+        else:
+            raise HTTPException(502, f"ошибка модели: {type(e).__name__}: {e}")
     _credit(body.served_by, "inference", 1.0, "обслужил /chat")
-    sid = _persist_assistant(uid, body, _last_user_text(body.messages), answer)
+    sid = _persist_assistant(uid, body, caption, answer)
     return {"answer": answer, "ok": True, "session_id": sid, "user_id": uid}
 
 @app.post("/code_task")
@@ -608,6 +641,41 @@ def _last_user_text(messages: list[dict]) -> str:
                         return p.get("text", "")
     return ""
 
+
+def _image_caption(messages: list[dict], text: str | None = None) -> str:
+    from reply_guard import persist_user_caption
+    return persist_user_caption(messages, text if text is not None else _last_user_text(messages))
+
+
+def _safe_image_answer(uid: str, body, messages: list[dict]) -> str:
+    """Ответ по фото без 502: таймаут/ошибка зрения → понятный русский текст."""
+    from reply_guard import (
+        VISION_FAIL_RU,
+        VISION_TOO_LARGE_RU,
+        image_too_large,
+        prepare_image_messages,
+    )
+
+    prepared = prepare_image_messages(messages)
+    if image_too_large(prepared) or image_too_large(messages):
+        return VISION_TOO_LARGE_RU
+    try:
+        bot_id = getattr(body, "bot_id", None)
+        if bot_id:
+            import bots_manager as bm
+            answer = bm.chat_as_bot(
+                uid, bot_id, prepared,
+                session_id=_session_id(body), persist=False,
+            )
+        else:
+            answer = chat(prepared, vision=True)
+        if not answer or not str(answer).strip():
+            return VISION_FAIL_RU
+        return str(answer).strip()
+    except Exception as e:
+        print(f"[vision] {type(e).__name__}: {e}")
+        return VISION_FAIL_RU
+
 def _persist_user_prompt(uid: str, body, user_text: str) -> str | None:
     sid = _session_id(body)
     if not user_text:
@@ -771,6 +839,27 @@ def assistant_endpoint(body: AssistIn, user: dict = Depends(current_user)):
         screen_reply = _maybe_start_bot_screen_agent(uid, body, text)
         if screen_reply is not None:
             return screen_reply
+        if _has_image(body.messages):
+            attached = _last_user_image(body.messages)
+            if attached and _wants_photo_edit(text):
+                try:
+                    return _enqueue_bg(uid, body, "image_edit", {
+                        "image": attached,
+                        "instruction": text,
+                        "prompt": text,
+                        "photo_model_id": body.photo_model_id,
+                    })
+                except ValueError as e:
+                    raise HTTPException(400, str(e))
+                except Exception as e:
+                    raise HTTPException(502, f"не удалось поставить задачу: {e}")
+            answer = _safe_image_answer(uid, body, body.messages)
+            sid = _persist_assistant(uid, body, _image_caption(body.messages, text), answer)
+            from voice_prefs import get_voice as user_voice
+            return {
+                "type": "chat", "answer": answer, "bot_id": body.bot_id,
+                "session_id": sid, "user_id": uid, "voice": user_voice(uid, body.bot_id),
+            }
         try:
             import bots_manager as bm
             answer = bm.chat_as_bot(
@@ -802,16 +891,9 @@ def assistant_endpoint(body: AssistIn, user: dict = Depends(current_user)):
                 raise HTTPException(400, str(e))
             except Exception as e:
                 raise HTTPException(502, f"не удалось поставить задачу: {e}")
-        try:
-            ans = chat(body.messages, vision=True)
-            sid = _persist_assistant(uid, body, text, ans)
-            return {"type": "chat", "answer": ans, "session_id": sid, "user_id": uid}
-        except VisionUnavailable:
-            ans = chat(_strip_images(body.messages))
-            sid = _persist_assistant(uid, body, text, ans)
-            return {"type": "chat", "answer": ans, "session_id": sid, "user_id": uid}
-        except Exception as e:
-            raise HTTPException(502, f"ошибка модели: {e}")
+        ans = _safe_image_answer(uid, body, body.messages)
+        sid = _persist_assistant(uid, body, _image_caption(body.messages, text), ans)
+        return {"type": "chat", "answer": ans, "session_id": sid, "user_id": uid}
 
     if is_learn(text):
         if body.background:
