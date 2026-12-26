@@ -249,10 +249,8 @@ def get_history(account_id: str, bot_id: str, limit: int = 80, user: dict = Depe
 
 
 def _last_bot_user_text(messages: list[dict]) -> str:
-    for m in reversed(messages or []):
-        if m.get("role") == "user" and isinstance(m.get("content"), str):
-            return m["content"]
-    return ""
+    from reply_guard import last_user_text
+    return last_user_text(messages)
 
 
 @router.post("/{account_id}/{bot_id}/chat")
@@ -329,12 +327,19 @@ def bot_chat(account_id: str, bot_id: str, body: BotChatIn, user: dict = Depends
             "screen_goal": text,
             "screen_started": started,
         }
+    from reply_guard import VISION_FAIL_RU, messages_have_image, prepare_image_messages
+
+    chat_messages = prepare_image_messages(body.messages)
+    has_img = messages_have_image(chat_messages)
     try:
-        answer = bm.chat_as_bot(uid, bot_id, body.messages)
+        answer = bm.chat_as_bot(uid, bot_id, chat_messages)
     except KeyError:
         raise HTTPException(404, "бот не найден")
     except Exception as e:
-        raise HTTPException(502, f"ошибка модели: {e}")
+        if has_img:
+            answer = VISION_FAIL_RU
+        else:
+            raise HTTPException(502, f"ошибка модели: {e}")
     try:
         meta = bm.get_bot(uid, bot_id)
         voice = meta.get("voice") or "irina"
