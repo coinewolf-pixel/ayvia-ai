@@ -17,12 +17,15 @@ def _load_sd_node():
 
 
 def test_lightning_defaults_stay_in_safe_range():
-    assert 'DEFAULT_STEPS = int(os.getenv("SD_STEPS", "5"))' in SD_NODE
-    assert 'DEFAULT_CFG = float(os.getenv("SD_CFG", "1.8"))' in SD_NODE
+    assert 'DEFAULT_STEPS = int(os.getenv("SD_STEPS", "6"))' in SD_NODE
+    assert 'DEFAULT_CFG = float(os.getenv("SD_CFG", "2.1"))' in SD_NODE
     assert "LIGHTNING_MAX_CFG = 2.5" in SD_NODE
     assert "LIGHTNING_MAX_STEPS = 8" in SD_NODE
     assert "_clamp_cfg(" in SD_NODE
     assert "_clamp_steps(" in SD_NODE
+    media_py = (ROOT / "media.py").read_text(encoding="utf-8")
+    assert 'os.getenv("SD_STEPS", "6")' in media_py
+    assert 'os.getenv("SD_CFG", "2.1")' in media_py
 
 
 def test_lightning_scheduler_uses_trailing_timesteps():
@@ -61,7 +64,8 @@ def test_default_prompts_prefer_raw_dslr_photography():
     assert "clean natural skin" in SD_NODE
     assert "soft natural daylight" in SD_NODE
     assert "subtle natural freckles" not in SD_NODE
-    assert "extra limbs, extra legs, extra arms, detached limb" in SD_NODE
+    assert "three legs, extra legs, extra feet, duplicate limbs, malformed legs, twisted legs" in SD_NODE
+    assert "extra limbs, extra arms, detached limb" in SD_NODE
     assert "deformed mouth" in SD_NODE
     assert "bad teeth" in SD_NODE
     assert "pixelated" in SD_NODE
@@ -93,17 +97,29 @@ def test_negative_prompt_keeps_anatomy_terms_in_clip_window():
     words = sd.NEG.replace(",", " ").split()
     assert len(words) < 70
     front = sd.NEG.lower()
-    for term in ("extra limbs", "extra legs", "detached limb", "bad anatomy"):
+    for term in (
+        "three legs",
+        "extra legs",
+        "extra feet",
+        "duplicate limbs",
+        "malformed legs",
+        "twisted legs",
+        "extra limbs",
+        "detached limb",
+        "bad anatomy",
+    ):
         assert term in front
         assert front.index(term) < front.index("oil painting")
         assert front.index(term) < front.index("cgi")
-    assert front.startswith("extra limbs, extra legs, extra arms, detached limb")
+    assert front.startswith(
+        "three legs, extra legs, extra feet, duplicate limbs, malformed legs, twisted legs"
+    )
 
 
 def test_lightning_steps_and_cfg_allow_eight_and_two_point_five():
     sd = _load_sd_node()
-    assert sd.DEFAULT_STEPS == 5
-    assert sd.DEFAULT_CFG == 1.8
+    assert sd.DEFAULT_STEPS == 6
+    assert sd.DEFAULT_CFG == 2.1
     assert sd.LIGHTNING_MAX_STEPS == 8
     assert sd.LIGHTNING_MAX_CFG == 2.5
     assert sd._clamp_steps(8) == 8
@@ -114,8 +130,33 @@ def test_lightning_steps_and_cfg_allow_eight_and_two_point_five():
     assert sd._clamp_cfg(0.5) == 1.0
     status = sd.status_payload()
     assert status["scheduler"] == "euler_trailing"
-    assert status["steps"] == 5
-    assert status["cfg"] == 1.8
+    assert status["steps"] == 6
+    assert status["cfg"] == 2.1
+
+
+def test_pick_size_uses_portrait_for_body_and_pose_scenes():
+    sd = _load_sd_node()
+    portrait = (832, 1216)
+    landscape = (1216, 832)
+    square = (1024, 1024)
+    for prompt in (
+        "lying on a bed, legs raised",
+        "sitting, knees up",
+        "nude on bed",
+        "bikini on the beach",
+        "full body standing",
+        "лежит на кровати",
+        "сидит на кровати, ноги",
+        "lezhit na krovati",
+        "sidit, nogi",
+        "golaya na krovati",
+        "woman sitting on a bed, one knee raised, looking at the camera",
+    ):
+        assert sd._pick_size(prompt, {}) == portrait, prompt
+    assert sd._pick_size("wide cinematic landscape", {}) == landscape
+    assert sd._pick_size("lying on a bed, wide cinematic shot", {}) == landscape
+    assert sd._pick_size("cat on a windowsill", {}) == square
+    assert sd._pick_size("somebody walking downtown", {}) == square
 
 
 def test_art_trigger_buzzwords_are_stripped_from_user_prompts():

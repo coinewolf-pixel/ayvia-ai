@@ -50,9 +50,9 @@ else:
     DEVICE = "cpu"
     DTYPE = "bfloat16"
 
-# RealVisXL Lightning + Euler trailing: CFG 1.0–2.5, 4–8 steps. Default 5 (4–6 step distill).
-DEFAULT_STEPS = int(os.getenv("SD_STEPS", "5"))
-DEFAULT_CFG = float(os.getenv("SD_CFG", "1.8"))
+# RealVisXL Lightning + Euler trailing: CFG 1.0–2.5, 4–8 steps. Default 6 / 2.1 for stabler anatomy.
+DEFAULT_STEPS = int(os.getenv("SD_STEPS", "6"))
+DEFAULT_CFG = float(os.getenv("SD_CFG", "2.1"))
 LIGHTNING_MIN_CFG = 1.0
 LIGHTNING_MAX_CFG = 2.5
 LIGHTNING_MIN_STEPS = 4
@@ -572,9 +572,9 @@ def load_runtime(selection: dict | None = None) -> dict:
 
 
 NEG = (
-    "extra limbs, extra legs, extra arms, detached limb, fused limbs, bad anatomy, "
-    "deformed body, mutated hands, extra fingers, deformed face, deformed mouth, "
-    "bad teeth, cross-eyed, pixelated, artifacts, "
+    "three legs, extra legs, extra feet, duplicate limbs, malformed legs, twisted legs, "
+    "extra limbs, extra arms, detached limb, bad anatomy, "
+    "deformed face, deformed mouth, bad teeth, cross-eyed, pixelated, artifacts, "
     "oil painting, painterly, illustration, cgi, 3d render, plastic skin, "
     "airbrushed, blurry, low quality, jpeg artifacts, watermark, text"
 )
@@ -667,6 +667,20 @@ def _default_max_side() -> int:
     return 1216
 
 
+_BODY_POSE_RE = re.compile(
+    r"\b("
+    r"lying|reclining|sitting|seated|beds?|legs?|knees?|bikini|naked|nude|body|"
+    r"лежит|лежа|лежать|лёжа|сидит|сидя|сидеть|"
+    r"кровать|кровати|постель|постели|"
+    r"ноги|нога|ногу|ногах|колени|колено|коленях|"
+    r"бикини|голая|голый|голые|обнаж\w*|тело|телом|"
+    r"lezhit|lejit|sidit|sidya|krovat\w*|postel\w*|nogi|noga|koleni|koleno|"
+    r"golaya|goliy|telo"
+    r")\b",
+    re.I,
+)
+
+
 def _pick_size(prompt: str, body: dict) -> tuple[int, int]:
     low = prompt.lower()
     # Native SDXL buckets. 768px CPU sizes were starving full-body anatomy.
@@ -685,10 +699,13 @@ def _pick_size(prompt: str, body: dict) -> tuple[int, int]:
             low,
         )
     )
+    body_pose = bool(_BODY_POSE_RE.search(low))
     if full_body or person or any(k in low for k in ("vertical", "portrait", "портрет")):
         w, h = portrait
     elif any(k in low for k in ("wide", "cinematic", "landscape", "пейзаж")):
         w, h = landscape
+    elif body_pose:
+        w, h = portrait
     else:
         w, h = square
     if "width" in body:
