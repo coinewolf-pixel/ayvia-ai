@@ -48,7 +48,17 @@ def test_cpu_infer_threads_respect_explicit_env(monkeypatch):
 def test_negative_prompt_covers_mouth_teeth_pixelation_within_clip_budget():
     sd = _load_sd_node()
     neg = sd.NEG.lower()
-    for term in ("deformed mouth", "bad teeth", "pixelated", "artifacts"):
+    for term in (
+        "three legs",
+        "extra feet",
+        "duplicate limbs",
+        "malformed legs",
+        "twisted legs",
+        "deformed mouth",
+        "bad teeth",
+        "pixelated",
+        "artifacts",
+    ):
         assert term in neg
         assert neg.index(term) < neg.index("oil painting")
     words = sd.NEG.replace(",", " ").split()

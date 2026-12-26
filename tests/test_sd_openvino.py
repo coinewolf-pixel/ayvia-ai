@@ -51,15 +51,20 @@ def _patch_pytorch_runtime(sd, monkeypatch, tmp_path):
     return calls
 
 
-def test_realvisxl_lightning_defaults_to_five_steps(monkeypatch):
+def test_realvisxl_lightning_defaults_to_six_steps(monkeypatch):
     monkeypatch.delenv("SD_STEPS", raising=False)
+    monkeypatch.delenv("SD_CFG", raising=False)
     sd = _load_sd_node("ayvia_sd_node_steps_default")
     assert sd.MODEL_ID == "SG161222/RealVisXL_V4.0_Lightning"
-    assert sd.DEFAULT_STEPS == 5
-    assert sd._clamp_steps(5) == 5
-    assert sd.status_payload()["steps"] == 5
+    assert sd.DEFAULT_STEPS == 6
+    assert sd.DEFAULT_CFG == 2.1
+    assert sd._clamp_steps(6) == 6
+    assert sd.status_payload()["steps"] == 6
+    assert sd.status_payload()["cfg"] == 2.1
     monkeypatch.delenv("SD_STEPS", raising=False)
-    assert media._lightning_steps() == 5
+    monkeypatch.delenv("SD_CFG", raising=False)
+    assert media._lightning_steps() == 6
+    assert media._lightning_cfg() == 2.1
 
 
 def test_sd_steps_env_override(monkeypatch):
