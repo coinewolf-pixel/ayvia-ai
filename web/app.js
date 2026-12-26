@@ -29,6 +29,8 @@
   let clearBotAvatar = false;
   let editingModelId = null;
   let taskTimer = null;
+  let taskViewerSrc = "";
+  let taskViewerSessionId = "";
   let healthTimer = null;
   let lastPrompt = "";
   let editMode = false;
@@ -325,6 +327,19 @@
     $("navChats").classList.toggle("on", !currentBotId);
   }
 
+  function downloadImageSrc(src) {
+    if (!src) return;
+    const a = document.createElement("a");
+    a.href = src; a.download = "ayvia-image.jpg"; a.click();
+  }
+  function startPhotoEdit(src) {
+    if (!src) return;
+    pendingImg = src;
+    editMode = true;
+    showPreview();
+    $("input").placeholder = "Опишите, что изменить на фото…";
+    $("input").focus();
+  }
   function photoCard(src, modelName) {
     const wrap = document.createElement("div");
     wrap.className = "photo-card";
@@ -343,21 +358,12 @@
     dl.className = "mini";
     dl.title = "Скачать";
     dl.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 4v12M7 11l5 5 5-5M5 20h14"/></svg>';
-    dl.onclick = () => {
-      const a = document.createElement("a");
-      a.href = src; a.download = "ayvia-image.jpg"; a.click();
-    };
+    dl.onclick = () => downloadImageSrc(src);
     const ed = document.createElement("button");
     ed.className = "mini";
     ed.title = "Править";
     ed.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 20h9M16.5 3.5a2 2 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>';
-    ed.onclick = () => {
-      pendingImg = src;
-      editMode = true;
-      showPreview();
-      $("input").placeholder = "Опишите, что изменить на фото…";
-      $("input").focus();
-    };
+    ed.onclick = () => startPhotoEdit(src);
     acts.appendChild(dl); acts.appendChild(ed);
     ph.appendChild(pill); ph.appendChild(acts);
     wrap.appendChild(ph);
@@ -1433,29 +1439,88 @@
       syncTaskBubbles();
     } catch (e) {}
   }
-  async function showTask(taskId) {
-    const box = $("taskDetail");
-    const { r, data } = await api("/tasks/" + encodeURIComponent(userId()) + "/" + encodeURIComponent(taskId), { headers: authH() });
-    if (!r.ok) { box.textContent = (data && data.detail) || "задача не найдена"; return; }
-    const t = data.task || {};
-    box.innerHTML = "";
-    const meta = document.createElement("div");
-    meta.textContent = (t.kind || "") + " · " + (t.status || "") + (t.error ? ("\n" + t.error) : "");
-    box.appendChild(meta);
+  function taskPrompt(t) {
+    const p = (t && t.payload) || {};
+    return p.prompt || p.query || p.topic || p.instruction || "";
+  }
+  function setTaskViewerOpen(on) {
+    const overlay = $("taskViewer");
+    overlay.classList.toggle("on", !!on);
+    overlay.setAttribute("aria-hidden", on ? "false" : "true");
+  }
+  function closeTaskViewer() {
+    setTaskViewerOpen(false);
+    taskViewerSrc = "";
+    taskViewerSessionId = "";
+    $("taskViewerBody").innerHTML = "";
+  }
+  function openTaskViewerShell(metaText, promptText) {
+    $("taskViewerTitle").textContent = "Результат задачи";
+    $("taskViewerMeta").textContent = metaText || "";
+    $("taskViewerPrompt").textContent = promptText || "";
+    $("taskViewerBody").innerHTML = "";
+    $("taskViewerDownload").classList.add("hidden");
+    $("taskViewerEdit").classList.add("hidden");
+    $("taskViewerOpenChat").classList.add("hidden");
+    taskViewerSrc = "";
+    taskViewerSessionId = "";
+    setTaskViewerOpen(true);
+  }
+  function fillTaskViewer(t) {
+    const labels = { queued: "в очереди", running: "выполняется", done: "готово", failed: "ошибка", error: "ошибка" };
+    const kind = t.kind || "задача";
+    const status = labels[t.status] || t.status || "";
+    $("taskViewerTitle").textContent = kind;
+    $("taskViewerMeta").textContent = kind + (status ? (" · " + status) : "");
+    $("taskViewerPrompt").textContent = taskPrompt(t);
+    const body = $("taskViewerBody");
+    body.innerHTML = "";
+    taskViewerSrc = "";
+    taskViewerSessionId = t.session_id || "";
     const res = t.result || {};
     if (res.image_b64) {
-      const src = "data:" + (res.mime || "image/png") + ";base64," + res.image_b64;
-      box.appendChild(photoCard(src, currentModelName || "AYVIA"));
+      taskViewerSrc = "data:" + (res.mime || "image/png") + ";base64," + res.image_b64;
+      const img = document.createElement("img");
+      img.src = taskViewerSrc;
+      img.alt = "сгенерированное фото";
+      body.appendChild(img);
     } else if (res.answer || res.report || res.title) {
       const p = document.createElement("div");
+      p.className = "task-viewer-text";
       p.textContent = res.answer || res.report || res.title;
-      box.appendChild(p);
+      body.appendChild(p);
+    } else if (t.error) {
+      const p = document.createElement("div");
+      p.className = "task-viewer-text err";
+      p.textContent = t.error;
+      body.appendChild(p);
+    } else {
+      const p = document.createElement("div");
+      p.className = "task-viewer-text";
+      p.textContent = status ? ("Статус: " + status) : "Результат ещё не готов";
+      body.appendChild(p);
     }
-    if (t.session_id) {
-      const b = document.createElement("button");
-      b.className = "ghost"; b.type = "button"; b.textContent = "Открыть чат задачи";
-      b.onclick = () => openChat(t.session_id);
-      box.appendChild(b);
+    $("taskViewerDownload").classList.toggle("hidden", !taskViewerSrc);
+    $("taskViewerEdit").classList.toggle("hidden", !taskViewerSrc);
+    $("taskViewerOpenChat").classList.toggle("hidden", !taskViewerSessionId);
+  }
+  async function showTask(taskId) {
+    const box = $("taskDetail");
+    if (box) box.innerHTML = "";
+    openTaskViewerShell("Загрузка…", "");
+    const loading = document.createElement("div");
+    loading.className = "task-viewer-text";
+    loading.textContent = "Открываю результат…";
+    $("taskViewerBody").appendChild(loading);
+    try {
+      const { r, data } = await api("/tasks/" + encodeURIComponent(userId()) + "/" + encodeURIComponent(taskId), { headers: authH() });
+      if (!r.ok) {
+        fillTaskViewer({ kind: "задача", status: "error", error: (data && data.detail) || "задача не найдена" });
+        return;
+      }
+      fillTaskViewer(data.task || {});
+    } catch (e) {
+      fillTaskViewer({ kind: "задача", status: "error", error: "не удалось открыть задачу" });
     }
   }
   function startTaskPoll() {
@@ -1568,6 +1633,22 @@
       const item = e.target.closest("[data-task]");
       if (item) showTask(item.getAttribute("data-task"));
     };
+    $("taskViewerClose").onclick = () => closeTaskViewer();
+    $("taskViewer").onclick = (e) => {
+      if (e.target === $("taskViewer")) closeTaskViewer();
+    };
+    $("taskViewerDownload").onclick = () => downloadImageSrc(taskViewerSrc);
+    $("taskViewerEdit").onclick = () => {
+      const src = taskViewerSrc;
+      closeTaskViewer();
+      closeDrawers();
+      startPhotoEdit(src);
+    };
+    $("taskViewerOpenChat").onclick = () => {
+      const sid = taskViewerSessionId;
+      closeTaskViewer();
+      if (sid) openChat(sid);
+    };
     document.addEventListener("click", () => {
       $("userMenu").classList.remove("on");
       $("modelMenu").classList.remove("on");
@@ -1575,6 +1656,11 @@
     $("userCard").addEventListener("click", (e) => e.stopPropagation());
     $("modelPill").parentElement.addEventListener("click", (e) => e.stopPropagation());
     document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && $("taskViewer").classList.contains("on")) {
+        e.preventDefault();
+        closeTaskViewer();
+        return;
+      }
       if (e.ctrlKey && e.altKey && e.shiftKey && (e.key === "Tab" || e.code === "Tab" || (e.key || "").toLowerCase() === "a")) {
         e.preventDefault(); location.href = "admin.html";
       }
