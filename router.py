@@ -36,8 +36,8 @@ _RE_URL = re.compile(r"(?:https?://)?(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}(?:/[^\s]*)
 _RE_GITHUB = re.compile(r"\b(github|гитхаб|коммит|commit|пуш|push|репозитор|опубликуй в гит|publikuy)\b", re.I)
 _RE_CODE = re.compile(r"\b(zip|sajt|sayt|site|lending|landing|prilojen|veb|webapp|skript|script|programm|igr|bot)", re.I)
 _RE_IMG = re.compile(
-    r"\b(narisu|kartink|foto|izobrajen|logotip|risunok|sazday|saazday|sdelay|delay|delai|dely|narisuy|нарисуй|создай|картинк|generiuy|generiruy|generir|genereir|sgen|naris)"
-    r"|\bart\b|\bfoto\b|\bфото\b|фотограф|сфотк", re.I)
+    r"\b(narisu|kartink|foto|fota|fotk|izobrajen|izobrazhen|logotip|risunok|sazday|saazday|sdelay|delay|delai|dely|narisuy|нарисуй|создай|картинк|generiuy|generiruy|generir|genereir|sgen|naris|selfi|selfie|portret|portrait|avatar)"
+    r"|\bart\b|\bfoto\b|\bфото\b|фотограф|сфотк|фотк|селфи|портрет|аватар|изображен", re.I)
 _RE_DRAW_VERB = re.compile(
     r"\b(narisu|narisuy|нарисуй|сгенерир|сгенер|сделай фото|сделать фото|"
     r"draw|generate|render|paint)\b",
@@ -127,7 +127,9 @@ def looks_like_image_prompt(text: str) -> bool:
         return False
     if _RE_IMG.search(low):
         return True
-    if re.search(r"\b(photo|picture|portrait|image of|photo of|pic of)\b", low):
+    if re.search(r"\b(photo|photos|picture|pictures|portrait|portraits|image of|photo of|pic of|selfie|selfi|avatar)\b", low):
+        return True
+    if re.search(r"(портрет|селфи|аватар|фотк|изображен|картинк)", low):
         return True
     words = t.split()
     if (
