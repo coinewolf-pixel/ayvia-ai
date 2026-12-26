@@ -2,6 +2,7 @@ from __future__ import annotations
 """
 AYVIA SDXL Image Node (:7860).
 CUDA (float16) when a GPU is present, otherwise CPU (bfloat16).
+Optional Intel OpenVINO INT8 CPU backend with automatic PyTorch fallback.
 Default model: SG161222/RealVisXL_V4.0_Lightning.
 Optional trained HF checkpoint / LoRA via env or active_image_model.json.
 Endpoints: GET /health, GET /status, POST /generate, POST /edit (img2img).
@@ -36,9 +37,11 @@ except Exception:  # tests import helpers without the SDXL runtime
     _RUNTIME_OK = False
 
 BASE_DIR = Path(os.getenv("SD_NODE_BASE_DIR") or "/home/n-ayvia/ayvia_image_node")
-CACHE_DIR = BASE_DIR / "models_sdxl"
+_CACHE_ENV = (os.getenv("SD_CACHE_DIR") or "").strip()
+CACHE_DIR = Path(_CACHE_ENV) if _CACHE_ENV else (BASE_DIR / "models_sdxl")
 MODEL_ID = "SG161222/RealVisXL_V4.0_Lightning"
 DEFAULT_LORA_SCALE = 0.8
+OV_INT8_MARKER = ".ayvia_unet_int8"
 
 if _RUNTIME_OK:
     DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
@@ -47,8 +50,8 @@ else:
     DEVICE = "cpu"
     DTYPE = "bfloat16"
 
-# RealVisXL Lightning + Euler trailing: CFG 1.0–2.5, 4–8 steps.
-DEFAULT_STEPS = int(os.getenv("SD_STEPS", "8"))
+# RealVisXL Lightning + Euler trailing: CFG 1.0–2.5, 4–8 steps. Default 5 (4–6 step distill).
+DEFAULT_STEPS = int(os.getenv("SD_STEPS", "5"))
 DEFAULT_CFG = float(os.getenv("SD_CFG", "1.8"))
 LIGHTNING_MIN_CFG = 1.0
 LIGHTNING_MAX_CFG = 2.5
@@ -66,6 +69,8 @@ _ACTIVE = {
     "hf_manifest": None,
     "load_error": None,
     "model": MODEL_ID,
+    "backend": "pytorch",
+    "ov_dir": None,
 }
 
 
@@ -103,8 +108,8 @@ def _cpu_infer_threads() -> int:
     return max(1, n - reserved)
 
 
+_THREADS = _cpu_infer_threads()
 if _RUNTIME_OK and DEVICE == "cpu":
-    _THREADS = _cpu_infer_threads()
     os.environ.setdefault("OMP_NUM_THREADS", str(_THREADS))
     os.environ.setdefault("MKL_NUM_THREADS", str(_THREADS))
     torch.set_num_threads(_THREADS)
@@ -174,6 +179,200 @@ def apply_lora_trigger(prompt: str, trigger: str | None = None) -> str:
     if trig.lower() in text.lower():
         return text
     return f"{trig}, {text}" if text else trig
+
+
+def cpu_backend_preference() -> str:
+    raw = (os.getenv("SD_CPU_BACKEND") or "auto").strip().lower()
+    if raw in ("auto", "openvino", "pytorch"):
+        return raw
+    return "auto"
+
+
+def ov_dir() -> Path:
+    raw = (os.getenv("SD_OV_DIR") or "").strip()
+    if raw:
+        return Path(raw)
+    return CACHE_DIR / "openvino_realvisxl_int8"
+
+
+def ov_model_ready(directory: Path | None = None) -> bool:
+    root = Path(directory) if directory is not None else ov_dir()
+    return root.is_dir() and (root / "model_index.json").is_file()
+
+
+def optimum_ov_importable() -> bool:
+    try:
+        from optimum.intel.openvino import OVStableDiffusionXLPipeline  # noqa: F401
+
+        return True
+    except Exception:
+        return False
+
+
+def select_cpu_backend(
+    *,
+    device: str | None = None,
+    backend_pref: str | None = None,
+    custom_model: str | None = None,
+    active_lora: str | None = None,
+    ov_directory: Path | str | None = None,
+    ov_available: bool | None = None,
+) -> str:
+    """Pick OpenVINO only on CPU when the exported INT8 model can actually load.
+
+    CUDA always wins. Custom checkpoints and LoRA stay on the existing PyTorch path.
+    Missing Optimum, a missing export dir, or SD_CPU_BACKEND=pytorch all select PyTorch.
+    """
+    dev = (device if device is not None else DEVICE) or "cpu"
+    pref = (backend_pref if backend_pref is not None else cpu_backend_preference()).strip().lower()
+    if pref not in ("auto", "openvino", "pytorch"):
+        pref = "auto"
+    if str(dev).lower() != "cpu":
+        return "pytorch"
+    if pref == "pytorch":
+        return "pytorch"
+    if custom_model or active_lora:
+        return "pytorch"
+    directory = Path(ov_directory) if ov_directory is not None else ov_dir()
+    if not ov_model_ready(directory):
+        return "pytorch"
+    available = optimum_ov_importable() if ov_available is None else bool(ov_available)
+    if not available:
+        return "pytorch"
+    return "openvino"
+
+
+def _ov_config() -> dict:
+    threads = int(globals().get("_THREADS") or _cpu_infer_threads())
+    return {
+        "INFERENCE_NUM_THREADS": str(max(1, threads)),
+        "PERFORMANCE_HINT": "LATENCY",
+    }
+
+
+def _prepare_ov_pipe(target_pipe):
+    target_pipe.scheduler = EulerDiscreteScheduler.from_config(
+        target_pipe.scheduler.config,
+        timestep_spacing="trailing",
+    )
+    return target_pipe
+
+
+def _load_openvino_txt2img(ov_path: Path):
+    from optimum.intel.openvino import OVStableDiffusionXLPipeline
+
+    loaded = OVStableDiffusionXLPipeline.from_pretrained(
+        str(ov_path),
+        device="CPU",
+        ov_config=_ov_config(),
+    )
+    return _prepare_ov_pipe(loaded)
+
+
+def _load_openvino_img2img(ov_path: Path, txt2img_pipe):
+    try:
+        from optimum.intel.openvino import OVStableDiffusionXLImg2ImgPipeline
+    except Exception as e:
+        print(
+            f"[sd_node] OpenVINO img2img class unavailable ({type(e).__name__}: {e}); "
+            "photo editing will use the PyTorch img2img pipeline",
+            flush=True,
+        )
+        return None
+    try:
+        loaded = None
+        if hasattr(OVStableDiffusionXLImg2ImgPipeline, "from_pipe"):
+            try:
+                loaded = OVStableDiffusionXLImg2ImgPipeline.from_pipe(txt2img_pipe)
+            except Exception:
+                loaded = None
+        if loaded is None:
+            loaded = OVStableDiffusionXLImg2ImgPipeline.from_pretrained(
+                str(ov_path),
+                device="CPU",
+                ov_config=_ov_config(),
+            )
+        return _prepare_ov_pipe(loaded)
+    except Exception as e:
+        print(
+            f"[sd_node] OpenVINO img2img failed ({type(e).__name__}: {e}); "
+            "photo editing will use the PyTorch img2img pipeline",
+            flush=True,
+        )
+        return None
+
+
+def _load_openvino_pipelines(ov_path: Path):
+    txt2img = _load_openvino_txt2img(ov_path)
+    img2img = _load_openvino_img2img(ov_path, txt2img)
+    return txt2img, img2img
+
+
+def _try_load_openvino(selection: dict) -> bool:
+    """Load the optional OpenVINO backend. Any failure returns False for PyTorch fallback."""
+    global pipe, img2img_pipe, _ACTIVE
+    custom = selection.get("custom_model")
+    lora = selection.get("active_lora")
+    if select_cpu_backend(custom_model=custom, active_lora=lora) != "openvino":
+        if cpu_backend_preference() in ("auto", "openvino") and DEVICE == "cpu" and not custom and not lora:
+            reason = "model dir missing" if not ov_model_ready() else "optimum.intel is not importable"
+            if cpu_backend_preference() == "openvino" or ov_model_ready():
+                print(
+                    f"[sd_node] OpenVINO requested but not used ({reason}); using PyTorch",
+                    flush=True,
+                )
+        return False
+    ov_path = ov_dir()
+    try:
+        print(f"[sd_node] loading OpenVINO INT8 SDXL from {ov_path} on CPU...", flush=True)
+        txt2img, img2img = _load_openvino_pipelines(ov_path)
+        if txt2img is None:
+            raise RuntimeError("OpenVINO txt2img pipeline is empty")
+        pipe = txt2img
+        img2img_pipe = img2img
+        _ACTIVE["backend"] = "openvino"
+        _ACTIVE["ov_dir"] = str(ov_path)
+        _ACTIVE["model"] = MODEL_ID
+        print(
+            f"[sd_node] OpenVINO ready | ov_dir={ov_path} | img2img="
+            f"{'openvino' if img2img is not None else 'pytorch-fallback'}",
+            flush=True,
+        )
+        return True
+    except Exception as e:
+        print(
+            f"[sd_node] OpenVINO load/compile failed ({type(e).__name__}: {e}); "
+            "falling back to PyTorch",
+            flush=True,
+        )
+        pipe = None
+        img2img_pipe = None
+        _ACTIVE["backend"] = "pytorch"
+        _ACTIVE["ov_dir"] = None
+        return False
+
+
+def _ensure_img2img_pipe():
+    """Keep /edit working if OpenVINO img2img is missing: load PyTorch img2img on demand."""
+    global img2img_pipe
+    if img2img_pipe is not None:
+        return img2img_pipe
+    if not _RUNTIME_OK:
+        raise RuntimeError("SDXL runtime (torch/diffusers) is not available")
+    print("[sd_node] loading PyTorch img2img fallback for /edit...", flush=True)
+    loaded = _prepare_pipe(_load_sdxl_pipe())
+    img2img_pipe = StableDiffusionXLImg2ImgPipeline.from_pipe(loaded)
+    return img2img_pipe
+
+
+def _make_generator(seed: int):
+    if torch is None:
+        return None
+    device = "cpu" if _ACTIVE.get("backend") == "openvino" else DEVICE
+    try:
+        return torch.Generator(device).manual_seed(int(seed))
+    except Exception:
+        return torch.Generator("cpu").manual_seed(int(seed))
 
 
 def _dtype_kwargs() -> dict:
@@ -299,12 +498,22 @@ def load_runtime(selection: dict | None = None) -> dict:
     _ACTIVE.update(sel)
     _ACTIVE["load_error"] = None
     _ACTIVE["model"] = MODEL_ID
+    _ACTIVE["backend"] = "pytorch"
+    _ACTIVE["ov_dir"] = None
     custom = sel.get("custom_model")
     lora = sel.get("active_lora")
     scale = float(sel.get("lora_scale") or DEFAULT_LORA_SCALE)
     loaded = None
     used_custom = False
     used_lora = False
+    if not custom and not lora and _try_load_openvino(sel):
+        print(
+            f"[sd_node] ready on :7860 | model={_ACTIVE['model']} | device={DEVICE} | "
+            f"backend=openvino | scheduler=euler_trailing | steps={DEFAULT_STEPS} | cfg={DEFAULT_CFG} | "
+            f"lora={_ACTIVE.get('active_lora')} | custom={_ACTIVE.get('custom_model')}",
+            flush=True,
+        )
+        return dict(_ACTIVE)
     try:
         if custom:
             print(f"[sd_node] loading custom HF checkpoint {custom} on {DEVICE} ({DTYPE})...", flush=True)
@@ -331,15 +540,31 @@ def load_runtime(selection: dict | None = None) -> dict:
         _ACTIVE["model"] = MODEL_ID
         used_custom = False
         used_lora = False
+        loaded = None
+        if _try_load_openvino(
+            {
+                "custom_model": None,
+                "active_lora": None,
+            }
+        ):
+            print(
+                f"[sd_node] ready on :7860 | model={_ACTIVE['model']} | device={DEVICE} | "
+                f"backend=openvino | scheduler=euler_trailing | steps={DEFAULT_STEPS} | cfg={DEFAULT_CFG} | "
+                f"lora={_ACTIVE.get('active_lora')} | custom={_ACTIVE.get('custom_model')}",
+                flush=True,
+            )
+            return dict(_ACTIVE)
         loaded = _load_sdxl_pipe()
     loaded = _prepare_pipe(loaded)
     pipe = loaded
     img2img_pipe = StableDiffusionXLImg2ImgPipeline.from_pipe(pipe)
+    _ACTIVE["backend"] = "pytorch"
+    _ACTIVE["ov_dir"] = None
     if not used_lora:
         _ACTIVE["active_lora"] = None if _ACTIVE.get("load_error") else _ACTIVE.get("active_lora")
     print(
         f"[sd_node] ready on :7860 | model={_ACTIVE['model']} | device={DEVICE} | "
-        f"scheduler=euler_trailing | steps={DEFAULT_STEPS} | cfg={DEFAULT_CFG} | vae=fp32 | "
+        f"backend=pytorch | scheduler=euler_trailing | steps={DEFAULT_STEPS} | cfg={DEFAULT_CFG} | vae=fp32 | "
         f"lora={_ACTIVE.get('active_lora')} | custom={_ACTIVE.get('custom_model')}",
         flush=True,
     )
@@ -485,7 +710,8 @@ def _fit_size(im: Image.Image, max_side: int | None = None) -> Image.Image:
 
 def status_payload() -> dict:
     dtype = str(DTYPE).replace("torch.", "")
-    return {
+    backend = _ACTIVE.get("backend") or "pytorch"
+    payload = {
         "ok": True,
         "device": DEVICE,
         "dtype": dtype,
@@ -496,6 +722,8 @@ def status_payload() -> dict:
         "vae": "float32",
         "cache_dir": str(CACHE_DIR),
         "port": 7860,
+        "backend": backend,
+        "cpu_backend": cpu_backend_preference(),
         "active_lora": _ACTIVE.get("active_lora"),
         "custom_model": _ACTIVE.get("custom_model"),
         "lora_scale": _ACTIVE.get("lora_scale"),
@@ -503,6 +731,9 @@ def status_payload() -> dict:
         "hf_manifest": _ACTIVE.get("hf_manifest"),
         "load_error": _ACTIVE.get("load_error"),
     }
+    if backend == "openvino" and _ACTIVE.get("ov_dir"):
+        payload["ov_dir"] = _ACTIVE.get("ov_dir")
+    return payload
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -533,7 +764,7 @@ class Handler(BaseHTTPRequestHandler):
             cfg = _clamp_cfg(body.get("cfg", DEFAULT_CFG))
             full_p, use_neg, _is_col = _build_prompt(p)
             seed = _parse_seed(body.get("seed"))
-            g = torch.Generator(DEVICE).manual_seed(seed)
+            g = _make_generator(seed)
             with _lock:
                 with torch.inference_mode():
                     img = pipe(
@@ -566,10 +797,11 @@ class Handler(BaseHTTPRequestHandler):
                     max_side=_default_max_side(),
                 )
                 seed = _parse_seed(body.get("seed"))
-                g = torch.Generator(DEVICE).manual_seed(seed)
+                g = _make_generator(seed)
                 with _lock:
+                    edit_pipe = _ensure_img2img_pipe()
                     with torch.inference_mode():
-                        img = img2img_pipe(
+                        img = edit_pipe(
                             prompt=full_p,
                             negative_prompt=use_neg,
                             image=src,
