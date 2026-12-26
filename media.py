@@ -222,9 +222,9 @@ def edit_image(
 
 def _lightning_steps() -> int:
     try:
-        return max(4, min(8, int(os.getenv("SD_STEPS", "8"))))
+        return max(4, min(8, int(os.getenv("SD_STEPS", "5"))))
     except Exception:
-        return 8
+        return 5
 
 
 def _lightning_cfg() -> float:

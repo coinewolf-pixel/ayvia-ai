@@ -17,7 +17,7 @@ def _load_sd_node():
 
 
 def test_lightning_defaults_stay_in_safe_range():
-    assert 'DEFAULT_STEPS = int(os.getenv("SD_STEPS", "8"))' in SD_NODE
+    assert 'DEFAULT_STEPS = int(os.getenv("SD_STEPS", "5"))' in SD_NODE
     assert 'DEFAULT_CFG = float(os.getenv("SD_CFG", "1.8"))' in SD_NODE
     assert "LIGHTNING_MAX_CFG = 2.5" in SD_NODE
     assert "LIGHTNING_MAX_STEPS = 8" in SD_NODE
@@ -102,7 +102,7 @@ def test_negative_prompt_keeps_anatomy_terms_in_clip_window():
 
 def test_lightning_steps_and_cfg_allow_eight_and_two_point_five():
     sd = _load_sd_node()
-    assert sd.DEFAULT_STEPS == 8
+    assert sd.DEFAULT_STEPS == 5
     assert sd.DEFAULT_CFG == 1.8
     assert sd.LIGHTNING_MAX_STEPS == 8
     assert sd.LIGHTNING_MAX_CFG == 2.5
@@ -114,7 +114,7 @@ def test_lightning_steps_and_cfg_allow_eight_and_two_point_five():
     assert sd._clamp_cfg(0.5) == 1.0
     status = sd.status_payload()
     assert status["scheduler"] == "euler_trailing"
-    assert status["steps"] == 8
+    assert status["steps"] == 5
     assert status["cfg"] == 1.8
 
 
