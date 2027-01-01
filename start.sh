@@ -29,7 +29,7 @@ fi
 
 if ! ss -tuln 2>/dev/null | grep -q ':8187 '; then
   echo "[ayvia-ai] запускаю сервер на :8187..."
-  nohup python -m uvicorn server:app --host 0.0.0.0 --port 8187 > server.log 2>&1 &
+  nohup python -m uvicorn server:app --host 0.0.0.0 --port 8187 --timeout-keep-alive 120 > server.log 2>&1 &
   echo "[ayvia-ai] сервер PID $!"
   # ждём готовности
   for i in 1 2 3 4 5 6 7 8 9 10; do

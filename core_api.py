@@ -140,6 +140,7 @@ def set_voice_state(body: VoicePrefIn, user: dict = Depends(current_user)):
 @router.get("/health")
 def health():
     sd = {"ok": False}
+    ollama = {"ok": False}
     try:
         import os
         import httpx
@@ -148,7 +149,23 @@ def health():
         sd = {"ok": r.status_code < 400, "body": (r.text or "")[:80]}
     except Exception as e:
         sd = {"ok": False, "error": str(e)[:120]}
-    return {"ok": True, "service": "ayvia-ai", "sd_node": sd}
+    try:
+        import os
+        import httpx
+        ollama_url = (os.getenv("OLLAMA_URL") or os.getenv("AYVIA_BASE_URL") or "http://127.0.0.1:11434").rstrip("/")
+        if ollama_url.endswith("/v1"):
+            ollama_url = ollama_url[: -len("/v1")]
+        r = httpx.get(f"{ollama_url}/api/tags", timeout=2)
+        ollama = {"ok": r.status_code < 400}
+    except Exception as e:
+        ollama = {"ok": False, "error": str(e)[:120]}
+    return {
+        "ok": True,
+        "service": "ayvia-ai",
+        "chat_ok": bool(ollama.get("ok")),
+        "ollama": ollama,
+        "sd_node": sd,
+    }
 
 
 @router.post("/chats")
@@ -178,7 +195,7 @@ def get_chat(account_id: str, session_id: str, user: dict = Depends(current_user
     sess = cp.get_session(session_id)
     if not sess or sess["account_id"] != uid:
         raise HTTPException(404, "чат не найден")
-    return {"session": sess, "messages": cp.load_messages(session_id)}
+    return {"session": sess, "messages": cp.public_messages(cp.load_messages(session_id, limit=0))}
 
 
 @router.post("/chats/{account_id}/{session_id}/messages")

@@ -409,7 +409,7 @@ def append_history(account_id: str, bot_id: str, role: str, content: str) -> Non
     cp.append_message(sess["id"], role, (content or "")[:8000])
 
 
-def recent_history(account_id: str, bot_id: str, limit: int = 80) -> list[dict]:
+def recent_history(account_id: str, bot_id: str, limit: int = 0) -> list[dict]:
     sess = _bot_session(account_id, bot_id)
     rows = cp.load_messages(sess["id"], limit=limit)
     return [{"ts": r.get("created_at"), "role": r.get("role"), "content": r.get("content")} for r in rows]
@@ -470,7 +470,7 @@ def chat_as_bot(
 ) -> str:
     """Чат от лица конкретного бота с его system + изолированной памятью."""
     from ai_backend import chat as core_chat
-    from context_pack import pack_messages
+    from context_pack import overflow_summary, pack_messages, pack_with_overflow
 
     get_bot(account_id, bot_id)
     system = system_for_bot(account_id, bot_id)
@@ -498,13 +498,21 @@ def chat_as_bot(
             sid = _bot_session(account_id, bot_id)["id"]
         except Exception:
             sid = None
-    turns = cp.messages_for_llm(account_id, sid, incoming, bot_id=bot_id, limit=80)
+    turns = cp.messages_for_llm(account_id, sid, incoming, bot_id=bot_id, limit=0)
     turns = prepare_image_messages(turns)
     packed = pack_messages(
         [{"role": "system", "content": system}, *turns],
         extra_system="",
         memory_block="",
     )
+    if sid:
+        try:
+            _packed, dropped = pack_with_overflow(
+                [{"role": "system", "content": system}, *turns]
+            )
+            cp.save_session_summary(sid, overflow_summary(dropped))
+        except Exception:
+            pass
     try:
         answer = core_chat(packed, max_tokens=max_tokens, vision=has_img)
     except Exception:
@@ -514,22 +522,99 @@ def chat_as_bot(
             raise
 
     if persist:
-        if sid:
-            sess = cp.get_session(sid)
-            if sess and sess.get("account_id") == account_id:
-                if user_text:
-                    last = cp.load_messages(sid, limit=1)
-                    already = last and last[-1].get("role") == "user" and user_text[:40] in str(last[-1].get("content") or "")
-                    if not already:
-                        cp.append_message(sid, "user", user_text)
-                    cp.absorb_user_text(account_id, user_text, bot_id=bot_id)
-                cp.append_message(sid, "assistant", answer)
-                return answer
-        if user_text:
-            append_history(account_id, bot_id, "user", user_text)
-            cp.absorb_user_text(account_id, user_text, bot_id=bot_id)
-        append_history(account_id, bot_id, "assistant", answer)
+        _persist_bot_answer(account_id, bot_id, sid, user_text, answer)
     return answer
+
+
+def _persist_bot_answer(
+    account_id: str,
+    bot_id: str,
+    sid: str | None,
+    user_text: str,
+    answer: str,
+) -> None:
+    if sid:
+        sess = cp.get_session(sid)
+        if sess and sess.get("account_id") == account_id:
+            if user_text:
+                last = cp.load_messages(sid, limit=1)
+                already = last and last[-1].get("role") == "user" and user_text[:40] in str(last[-1].get("content") or "")
+                if not already:
+                    cp.append_message(sid, "user", user_text)
+                cp.absorb_user_text(account_id, user_text, bot_id=bot_id)
+            cp.append_message(sid, "assistant", answer)
+            return
+    if user_text:
+        append_history(account_id, bot_id, "user", user_text)
+        cp.absorb_user_text(account_id, user_text, bot_id=bot_id)
+    append_history(account_id, bot_id, "assistant", answer)
+
+
+def iter_chat_as_bot(
+    account_id: str,
+    bot_id: str,
+    messages: list[dict],
+    max_tokens: int = 2000,
+    session_id: str | None = None,
+    persist: bool = True,
+):
+    """Поток ответа бота. Yield dict token/done."""
+    from ai_backend import chat_stream
+    from context_pack import overflow_summary, pack_messages, pack_with_overflow
+    from reply_guard import (
+        VISION_FAIL_RU,
+        last_user_text,
+        messages_have_image,
+        persist_user_caption,
+        prepare_image_messages,
+    )
+
+    get_bot(account_id, bot_id)
+    system = system_for_bot(account_id, bot_id)
+    incoming = prepare_image_messages(messages)
+    has_img = messages_have_image(incoming)
+    user_text = persist_user_caption(incoming, last_user_text(incoming))
+    if user_text and user_text != "[фото]":
+        try:
+            maybe_absorb_appearance(account_id, bot_id, user_text)
+        except Exception:
+            pass
+    sid = (session_id or "").strip() or None
+    if not sid:
+        try:
+            sid = _bot_session(account_id, bot_id)["id"]
+        except Exception:
+            sid = None
+    turns = cp.messages_for_llm(account_id, sid, incoming, bot_id=bot_id, limit=0)
+    turns = prepare_image_messages(turns)
+    packed = pack_messages(
+        [{"role": "system", "content": system}, *turns],
+        extra_system="",
+        memory_block="",
+    )
+    if sid:
+        try:
+            _packed, dropped = pack_with_overflow(
+                [{"role": "system", "content": system}, *turns]
+            )
+            cp.save_session_summary(sid, overflow_summary(dropped))
+        except Exception:
+            pass
+    final = ""
+    try:
+        for event in chat_stream(packed, max_tokens=max_tokens, vision=has_img):
+            if event.get("type") == "token":
+                yield event
+            elif event.get("type") == "done":
+                final = str(event.get("text") or "")
+    except Exception:
+        if has_img:
+            final = VISION_FAIL_RU
+        else:
+            raise
+    if persist:
+        _persist_bot_answer(account_id, bot_id, sid, user_text, final)
+    yield {"type": "done", "text": final, "session_id": sid}
 
 
 def _avatar_root() -> Path:

@@ -179,6 +179,73 @@ def test_only_gguf_does_not_touch_image_manifest(sync_env):
     assert created and created[0][:3] == ["ollama", "create", "ayvia-hf-latest"]
 
 
+def test_new_gguf_is_preferred_over_previous_filename(sync_env):
+    old = b"old-gguf-" + b"a" * 40
+    new = b"new-gguf-" + b"b" * 40
+    fake = FakeHf(
+        {
+            "wolf77771/ayvia-models": {
+                "sha": "oldsha",
+                "files": [{"path": "ayvia-Q4_K_M.gguf", "size": len(old)}],
+                "blobs": {"ayvia-Q4_K_M.gguf": old},
+            }
+        }
+    )
+    first = sync.run_sync(client=fake, ollama_runner=lambda cmd: None)
+    assert first["chat_updated"] is True
+    fake.repos["wolf77771/ayvia-models"] = {
+        "sha": "newsha",
+        "files": [
+            {"path": "ayvia-Q4_K_M.gguf", "size": len(old)},
+            {"path": "trained-new-Q5_K_M.gguf", "size": len(new)},
+        ],
+        "blobs": {"ayvia-Q4_K_M.gguf": old, "trained-new-Q5_K_M.gguf": new},
+    }
+    second = sync.run_sync(client=fake, ollama_runner=lambda cmd: None)
+    assert second["chat_updated"] is True
+    assert second["chat_file"] == "trained-new-Q5_K_M.gguf"
+    assert (sync_env["chat_dir"] / "trained-new-Q5_K_M.gguf").is_file()
+
+
+def test_verify_failure_does_not_switch_active_model(sync_env):
+    blob = b"gguf-bytes-" + b"c" * 40
+    fake = FakeHf(
+        {
+            "wolf77771/ayvia-models": {
+                "sha": "verifysha",
+                "files": [{"path": "broken-Q4_K_M.gguf", "size": len(blob)}],
+                "blobs": {"broken-Q4_K_M.gguf": blob},
+            }
+        }
+    )
+
+    def boom(_name):
+        raise RuntimeError("model failed to load")
+
+    result = sync.run_sync(
+        client=fake,
+        ollama_runner=lambda cmd: None,
+        verify_runner=boom,
+    )
+    assert result["ok"] is False
+    assert result["chat_updated"] is False
+    env = sync_env["env_file"].read_text(encoding="utf-8")
+    assert "AYVIA_MODEL=huihui_ai/gemma3-abliterated" in env
+    assert "OLLAMA_MODEL=huihui_ai/gemma3-abliterated" in env
+
+
+def test_hf_sync_unit_allows_long_downloads_and_enable_script():
+    service = (ROOT / "deploy" / "ayvia-hf-sync.service").read_text(encoding="utf-8")
+    timer = (ROOT / "deploy" / "ayvia-hf-sync.timer").read_text(encoding="utf-8")
+    script = (ROOT / "deploy" / "enable-hf-sync.sh").read_text(encoding="utf-8")
+    docs = (ROOT / "docs" / "HF_SYNC.md").read_text(encoding="utf-8")
+    assert "TimeoutStartSec=0" in service
+    assert "OnUnitActiveSec=15min" in timer
+    assert "ayvia-hf-sync.timer" in script
+    assert "HF_TOKEN" in docs
+    assert "wolf77771/ayvia-models" in docs
+
+
 def test_unchanged_sha_skips_download_and_restart(sync_env):
     gguf = b"gguf-" + b"z" * 50
     lora = b"lora-" + b"w" * 50

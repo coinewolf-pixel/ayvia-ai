@@ -247,18 +247,25 @@
       const { r, data } = await api("/health");
       const sd = (data && data.sd_node) || {};
       const compact = window.matchMedia("(max-width:860px)").matches;
-      if (r.ok && sd.ok) {
+      const chatOk = data && data.ok && data.chat_ok !== false;
+      if (r.ok && chatOk) {
         badge.className = "health ok";
-        text.textContent = compact ? "онлайн" : "sd-node онлайн";
-        badge.title = sd.body || "sd-node работает";
+        text.textContent = compact ? "онлайн" : (sd.ok ? "онлайн" : "чат онлайн");
+        badge.title = sd.ok
+          ? (sd.body || "чат и sd-node работают")
+          : ((sd.error || "sd-node офлайн") + " · чат доступен");
+      } else if (r.ok && data && data.ok) {
+        badge.className = "health bad";
+        text.textContent = compact ? "чат офлайн" : "Ollama офлайн";
+        badge.title = (data.ollama && data.ollama.error) || "модель чата не отвечает";
       } else {
         badge.className = "health bad";
-        text.textContent = compact ? "офлайн" : "sd-node офлайн";
-        badge.title = sd.error || "нет ответа от sd-node";
+        text.textContent = compact ? "офлайн" : "сервер офлайн";
+        badge.title = sd.error || "нет ответа от /health";
       }
     } catch (e) {
       badge.className = "health bad";
-      text.textContent = window.matchMedia("(max-width:860px)").matches ? "офлайн" : "sd-node офлайн";
+      text.textContent = window.matchMedia("(max-width:860px)").matches ? "офлайн" : "сервер офлайн";
       badge.title = "не удалось проверить /health";
     }
   }
@@ -462,14 +469,16 @@
         if (sess.bot_id) currentBotId = sess.bot_id;
         const loaded = data.messages || [];
         historyMsgs = loaded.map((m) => ({ role: m.role, content: m.content }));
-        loaded.forEach((m) => {
+        for (const m of loaded) {
           const p = parts(m.content);
           const extra = m.extra || {};
-          const img = p.img || (extra.image_b64 ? ("data:" + (extra.mime || "image/png") + ";base64," + extra.image_b64) : null);
+          let img = p.img || null;
+          if (!img && extra.media_id) img = await blobUrl("/media/" + extra.media_id);
+          if (!img && extra.image_b64) img = "data:" + (extra.mime || "image/png") + ";base64," + extra.image_b64;
           bubble(m.role === "user" ? "me" : "ai", visibleCaption(p.text || (typeof m.content === "string" ? m.content : "")), img, {
             modelName: extra.photo_model_name || currentModelName,
           });
-        });
+        }
       }
     } catch (e) {}
     setHeader();
@@ -622,6 +631,8 @@
   }
   function netErrText(e) {
     if (e && e.name === "AbortError") return "Сервер долго не отвечает. Попробуй ещё раз.";
+    const msg = (e && e.message) ? String(e.message) : "";
+    if (msg && !/Failed to fetch|NetworkError|Load failed|network/i.test(msg)) return msg;
     return "Не удалось связаться с ИИ. Проверь адрес сервера.";
   }
   function payloadBase() {
@@ -640,6 +651,92 @@
       }
       return { role: m.role, content };
     });
+  }
+  function messagesForRequest() {
+    const all = historyForApi();
+    if (!chatId || all.length <= 1) return all;
+    for (let i = all.length - 1; i >= 0; i--) {
+      if (all[i] && all[i].role === "user") return [all[i]];
+    }
+    return all;
+  }
+  async function readAssistantSse(r, bubbleEl) {
+    const reader = r.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    let answer = "";
+    let donePayload = null;
+    const applyEvent = (event, data) => {
+      if (event === "token" && data && data.text) {
+        answer += data.text;
+        if (bubbleEl) bubbleEl.textContent = answer;
+      } else if (event === "done") {
+        donePayload = data || {};
+        if (donePayload.answer) answer = donePayload.answer;
+      } else if (event === "error") {
+        throw new Error((data && data.detail) || "ошибка модели");
+      }
+    };
+    while (true) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      buf += dec.decode(chunk.value, { stream: true });
+      const parts = buf.split("\n\n");
+      buf = parts.pop() || "";
+      for (const block of parts) {
+        if (!block || block[0] === ":") continue;
+        let event = "message";
+        const dataLines = [];
+        block.split("\n").forEach((line) => {
+          if (line.startsWith("event:")) event = line.slice(6).trim();
+          else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+        });
+        if (!dataLines.length) continue;
+        let data = {};
+        try { data = JSON.parse(dataLines.join("\n")); } catch (e) { data = { text: dataLines.join("\n") }; }
+        applyEvent(event, data);
+      }
+    }
+    if (!donePayload) donePayload = { type: "chat", answer: answer || "" };
+    if (!donePayload.answer) donePayload.answer = answer;
+    donePayload._http_ok = r.ok;
+    donePayload._stream = true;
+    return donePayload;
+  }
+  async function postAssistant(payload, bubbleEl) {
+    const body = Object.assign({ stream: true }, payload);
+    let lastErr = null;
+    for (let i = 0; i < 2; i++) {
+      try {
+        const r = await fetchT(API + "/assistant", {
+          method: "POST", headers: authH(),
+          body: JSON.stringify(body),
+        }, 180000);
+        const ct = (r.headers.get("content-type") || "").toLowerCase();
+        if (ct.includes("text/event-stream")) {
+          if (!r.ok) {
+            const d = await readJsonSafe(r);
+            d._http_ok = false;
+            return d;
+          }
+          return await readAssistantSse(r, bubbleEl);
+        }
+        const d = await readJsonSafe(r);
+        d._http_ok = r.ok;
+        return d;
+      } catch (e) {
+        lastErr = e;
+        if (e && e.name === "AbortError") throw e;
+        if (i === 0) await new Promise((res) => setTimeout(res, 700));
+      }
+    }
+    throw lastErr;
+  }
+  async function reconnectStudio() {
+    if (!token()) return;
+    try { await checkHealth(); } catch (e) {}
+    try { await loadTasks(); } catch (e) {}
+    try { await recoverSessionTasks(); } catch (e) {}
   }
 
   function showImage(b, d, opts) {
@@ -823,13 +920,9 @@
     b.innerHTML = TYP;
     try {
       await ensureSession();
-      const r = await fetchRetry(API + "/assistant", {
-        method: "POST", headers: authH(),
-        body: JSON.stringify(Object.assign({ messages: historyForApi() }, payloadBase())),
-      }, 95000, 2);
-      const d = await readJsonSafe(r);
+      const d = await postAssistant(Object.assign({ messages: messagesForRequest() }, payloadBase()), b);
       if (d.session_id) chatId = d.session_id;
-      if (!r.ok) {
+      if (d._http_ok === false) {
         historyMsgs.pop();
         const errText = "Ошибка: " + (d.detail || "сервер недоступен");
         b.innerHTML = '<span class="err">' + esc(errText) + "</span>";
@@ -1652,6 +1745,10 @@
     document.addEventListener("click", () => {
       $("userMenu").classList.remove("on");
       $("modelMenu").classList.remove("on");
+    });
+    window.addEventListener("online", () => { reconnectStudio(); });
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) reconnectStudio();
     });
     $("userCard").addEventListener("click", (e) => e.stopPropagation());
     $("modelPill").parentElement.addEventListener("click", (e) => e.stopPropagation());

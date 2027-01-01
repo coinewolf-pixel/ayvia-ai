@@ -108,7 +108,9 @@ def test_async_image_edit_persists_chat_and_isolates_users(iso_env, monkeypatch)
         assert extra.get("image_b64") == _EDITED_B64
         assert "[фото:" not in str(assistant.get("content") or "")
         chat = client.get(f"/chats/{uid_a}/{sid}", headers=ha).json()
-        assert any((m.get("extra") or {}).get("image_b64") == _EDITED_B64 for m in chat["messages"])
+        extras = [(m.get("extra") or {}) for m in chat["messages"]]
+        assert any(x.get("media_id") or x.get("image_b64") == _EDITED_B64 for x in extras)
+        assert all(not x.get("image_b64") or not x.get("media_id") for x in extras)
         assert all("[фото:" not in str(m.get("content") or "") for m in chat["messages"])
 
         assert client.get(f"/tasks/{uid_a}/{task_id}", headers=hb).status_code == 403

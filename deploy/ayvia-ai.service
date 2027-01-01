@@ -10,9 +10,10 @@ Group=ayvia
 WorkingDirectory=/home/ayvia/ayvia-ai
 Environment=PATH=/home/ayvia/ayvia-ai/venv/bin:/usr/local/bin:/usr/bin:/bin
 EnvironmentFile=-/home/ayvia/ayvia-ai/.env
-ExecStart=/home/ayvia/ayvia-ai/venv/bin/python -m uvicorn server:app --host 0.0.0.0 --port 8187
+ExecStart=/home/ayvia/ayvia-ai/venv/bin/python -m uvicorn server:app --host 0.0.0.0 --port 8187 --timeout-keep-alive 120
 Restart=always
 RestartSec=5
+TimeoutStopSec=30
 
 # Не дублировать с ручным start.sh
 # После enable --now ручные nohup-процессы нужно убить один раз

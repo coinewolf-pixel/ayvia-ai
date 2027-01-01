@@ -8,7 +8,7 @@ import re
 import httpx
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import RedirectResponse, FileResponse, JSONResponse
+from fastapi.responses import RedirectResponse, FileResponse, JSONResponse, StreamingResponse
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from pathlib import Path as _Path
@@ -141,6 +141,7 @@ class AssistIn(BaseModel):
     bot_id: str | None = None
     background: bool = False
     photo_model_id: str | None = None
+    stream: bool = False
 
 class TtsIn(BaseModel):
     text: str
@@ -860,6 +861,8 @@ def assistant_endpoint(body: AssistIn, user: dict = Depends(current_user)):
                 "type": "chat", "answer": answer, "bot_id": body.bot_id,
                 "session_id": sid, "user_id": uid, "voice": user_voice(uid, body.bot_id),
             }
+        if body.stream:
+            return _stream_bot_chat(uid, body, text)
         try:
             import bots_manager as bm
             answer = bm.chat_as_bot(
@@ -978,6 +981,8 @@ def assistant_endpoint(body: AssistIn, user: dict = Depends(current_user)):
     except Exception:
         pass
 
+    if body.stream:
+        return _stream_main_chat(uid, body, text)
     try:
         msgs = body.messages
         try:
@@ -997,6 +1002,138 @@ def assistant_endpoint(body: AssistIn, user: dict = Depends(current_user)):
         "type": "chat", "answer": answer, "session_id": sid, "user_id": uid,
         "voice": user_voice(uid, body.bot_id),
     }
+
+
+def _sse(event: str, payload: dict) -> str:
+    import json
+    return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+def _keepalive_iter(items, interval: float = 12.0):
+    import queue
+    import threading
+
+    q: queue.Queue = queue.Queue()
+
+    def _worker() -> None:
+        try:
+            for item in items:
+                q.put(("item", item))
+        except Exception as e:
+            q.put(("err", e))
+        q.put(("end", None))
+
+    threading.Thread(target=_worker, daemon=True).start()
+    while True:
+        try:
+            kind, val = q.get(timeout=interval)
+        except queue.Empty:
+            yield ": keepalive\n\n"
+            continue
+        if kind == "end":
+            break
+        if kind == "err":
+            raise val
+        yield val
+
+
+def _packed_main_messages(uid: str, body: AssistIn) -> list[dict]:
+    msgs = body.messages
+    try:
+        import chat_persist as cp
+        msgs = cp.packed_for_llm(
+            body.messages, uid, bot_id=body.bot_id, session_id=_session_id(body),
+        )
+    except Exception:
+        msgs = body.messages
+    return msgs
+
+
+def _stream_main_chat(uid: str, body: AssistIn, text: str):
+    from ai_backend import chat_stream
+    from voice_prefs import get_voice as user_voice
+
+    def gen():
+        yield _sse("start", {"ok": True, "type": "chat"})
+        final = ""
+        try:
+            for event in _keepalive_iter(chat_stream(_packed_main_messages(uid, body))):
+                if isinstance(event, str):
+                    yield event
+                    continue
+                if event.get("type") == "token":
+                    yield _sse("token", {"text": event.get("text") or ""})
+                elif event.get("type") == "done":
+                    final = str(event.get("text") or "")
+        except Exception as e:
+            yield _sse("error", {"detail": f"ошибка модели: {e}"})
+            return
+        _credit(body.served_by, "inference", 1.0, "чат")
+        sid = _persist_assistant(uid, body, text, final)
+        yield _sse("done", {
+            "type": "chat",
+            "answer": final,
+            "session_id": sid,
+            "user_id": uid,
+            "voice": user_voice(uid, body.bot_id),
+        })
+
+    return StreamingResponse(
+        gen(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+            "Connection": "keep-alive",
+        },
+    )
+
+
+def _stream_bot_chat(uid: str, body: AssistIn, text: str):
+    from voice_prefs import get_voice as user_voice
+
+    def gen():
+        yield _sse("start", {"ok": True, "type": "chat", "bot_id": body.bot_id})
+        final = ""
+        sid = _session_id(body)
+        try:
+            import bots_manager as bm
+            for event in _keepalive_iter(
+                bm.iter_chat_as_bot(
+                    uid, body.bot_id, body.messages,
+                    session_id=_session_id(body), persist=False,
+                )
+            ):
+                if isinstance(event, str):
+                    yield event
+                    continue
+                if event.get("type") == "token":
+                    yield _sse("token", {"text": event.get("text") or ""})
+                elif event.get("type") == "done":
+                    final = str(event.get("text") or "")
+                    sid = event.get("session_id") or sid
+        except Exception as e:
+            yield _sse("error", {"detail": f"ошибка модели: {e}"})
+            return
+        sid = _persist_assistant(uid, body, text, final)
+        yield _sse("done", {
+            "type": "chat",
+            "answer": final,
+            "bot_id": body.bot_id,
+            "session_id": sid,
+            "user_id": uid,
+            "voice": user_voice(uid, body.bot_id),
+        })
+
+    return StreamingResponse(
+        gen(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+            "Connection": "keep-alive",
+        },
+    )
 
 @app.post("/ask_law")
 def ask_law_endpoint(body: LawIn):

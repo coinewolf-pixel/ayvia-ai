@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   account_id TEXT NOT NULL,
   bot_id     TEXT NOT NULL DEFAULT '',
   title      TEXT,
+  summary_text TEXT DEFAULT '',
   created_at REAL NOT NULL,
   updated_at REAL NOT NULL
 );
@@ -255,9 +256,16 @@ def _migrate_bots_identity(conn: sqlite3.Connection) -> None:
             )
 
 
+def _migrate_session_summary(conn: sqlite3.Connection) -> None:
+    cols = _table_columns(conn, "sessions")
+    if "summary_text" not in cols:
+        conn.execute("ALTER TABLE sessions ADD COLUMN summary_text TEXT DEFAULT ''")
+
+
 def _apply_schema(conn: sqlite3.Connection) -> None:
     conn.executescript(_SCHEMA)
     _migrate_bots_identity(conn)
+    _migrate_session_summary(conn)
     conn.commit()
 
 
