@@ -3,7 +3,8 @@ from __future__ import annotations
 Hugging Face model auto-sync for AYVIA.
 
 Chat: newest .gguf -> local file -> Ollama model.
-Photo: SDXL LoRA / checkpoint .safetensors -> local sd-node manifest.
+Photo: SDXL-compatible LoRA / checkpoint .safetensors -> local sd-node manifest.
+SD 1.5 LoRAs are downloaded only for inspection and never activated.
 
 Uses huggingface_hub when installed, otherwise Hugging Face Hub REST via urllib.
 Unchanged repo SHAs are no-ops: no re-download and no service restart.
@@ -262,16 +263,186 @@ def pick_gguf(files: list[RepoFile], pattern: str | None = None) -> RepoFile | N
     return sorted(ggufs, key=score)[0]
 
 
+_SD15_PATH_RE = re.compile(
+    r"(?:^|[^a-z0-9])(?:sd[\-_]?1[\-_]?5|sd15|sdv1[\-_]?5|"
+    r"stable[\-_]?diffusion[\-_]?v?1[\-_]?5)(?:[^a-z0-9]|$)",
+    re.I,
+)
+_SDXL_PATH_RE = re.compile(r"(?:^|[^a-z0-9])sdxl(?:[^a-z0-9]|$)", re.I)
+_SAFETENSORS_HEADER_MAX = 16 * 1024 * 1024
+
+
+def path_hints_sd15(path: str | None) -> bool:
+    return bool(_SD15_PATH_RE.search((path or "").replace("\\", "/")))
+
+
+def path_hints_sdxl(path: str | None) -> bool:
+    return bool(_SDXL_PATH_RE.search((path or "").replace("\\", "/")))
+
+
+def read_safetensors_header(path: Path) -> dict[str, Any]:
+    """Read only the safetensors JSON header. Tensor payloads stay on disk."""
+    with Path(path).open("rb") as fh:
+        raw_len = fh.read(8)
+        if len(raw_len) != 8:
+            raise ValueError("truncated safetensors header length")
+        header_len = int.from_bytes(raw_len, "little")
+        if header_len <= 1 or header_len > _SAFETENSORS_HEADER_MAX:
+            raise ValueError(f"invalid safetensors header length {header_len}")
+        raw = fh.read(header_len)
+        if len(raw) != header_len:
+            raise ValueError("truncated safetensors header")
+    data = json.loads(raw.decode("utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("safetensors header is not an object")
+    return data
+
+
+def _tensor_items(header: dict[str, Any]) -> list[tuple[str, list[int]]]:
+    items: list[tuple[str, list[int]]] = []
+    for key, info in header.items():
+        if key == "__metadata__" or not isinstance(info, dict):
+            continue
+        shape = info.get("shape") or []
+        dims: list[int] = []
+        if isinstance(shape, list):
+            for dim in shape:
+                try:
+                    dims.append(int(dim))
+                except Exception:
+                    continue
+        items.append((str(key), dims))
+    return items
+
+
+def _is_cross_attn_kv(name: str) -> bool:
+    low = name.lower().replace("-", "_")
+    if "attn2" not in low and "cross_attn" not in low:
+        return False
+    return "to_k" in low or "to_v" in low
+
+
+def _has_sdxl_text_encoder_keys(names: Iterable[str]) -> bool:
+    for name in names:
+        low = name.lower()
+        if (
+            "text_encoder_2" in low
+            or "lora_te2" in low
+            or ".te2." in low
+            or low.startswith("te2.")
+            or "conditioner.embedders.1" in low
+        ):
+            return True
+    return False
+
+
+def _has_sd15_text_encoder_keys(names: Iterable[str]) -> bool:
+    has_te = False
+    for name in names:
+        low = name.lower()
+        if "text_encoder_2" in low or "lora_te2" in low:
+            return False
+        if "text_encoder" in low or "lora_te_" in low or "lora_te." in low:
+            has_te = True
+    return has_te
+
+
+def _cross_attn_dims(items: list[tuple[str, list[int]]]) -> set[int]:
+    dims: set[int] = set()
+    for name, shape in items:
+        if not _is_cross_attn_kv(name):
+            continue
+        for dim in shape:
+            if dim in {768, 1024, 1280, 2048}:
+                dims.add(dim)
+    return dims
+
+
+def _adapter_config_hint(lora_path: Path) -> str | None:
+    cfg_path = Path(lora_path).with_name("adapter_config.json")
+    if not cfg_path.is_file():
+        return None
+    try:
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+    base = str(data.get("base_model_name_or_path") or "")
+    if path_hints_sd15(base) or "stable-diffusion-v1-5" in base.lower() or "sd-v1-5" in base.lower():
+        return "sd15"
+    if path_hints_sdxl(base) or "sdxl" in base.lower():
+        return "sdxl"
+    return None
+
+
+def inspect_lora_sdxl_compat(
+    path: Path | str,
+    *,
+    remote_path: str | None = None,
+) -> tuple[bool, str]:
+    """Return (compatible, reason). Reads only the safetensors header."""
+    lora_path = Path(path)
+    hint_path = remote_path or str(lora_path)
+    if not lora_path.is_file():
+        return False, f"LoRA file missing: {lora_path.name}"
+    try:
+        header = read_safetensors_header(lora_path)
+    except Exception as e:
+        if path_hints_sd15(hint_path) or path_hints_sd15(str(lora_path)):
+            return False, f"incompatible SD1.5 LoRA ({hint_path}): unreadable header ({e})"
+        return False, f"could not confirm SDXL LoRA ({lora_path.name}): {e}"
+
+    items = _tensor_items(header)
+    names = [name for name, _shape in items]
+    cross_dims = _cross_attn_dims(items)
+    sdxl = 2048 in cross_dims or _has_sdxl_text_encoder_keys(names)
+    sd15 = (768 in cross_dims and 2048 not in cross_dims) or (
+        _has_sd15_text_encoder_keys(names) and not sdxl
+    )
+    cfg_hint = _adapter_config_hint(lora_path)
+
+    if sdxl:
+        return True, "sdxl"
+    if sd15 or cfg_hint == "sd15" or path_hints_sd15(hint_path) or path_hints_sd15(str(lora_path)):
+        detail = []
+        if 768 in cross_dims:
+            detail.append("cross-attn dim 768")
+        if cfg_hint == "sd15":
+            detail.append("adapter_config base is SD1.5")
+        if path_hints_sd15(hint_path):
+            detail.append(f"path hint {hint_path}")
+        why = ", ".join(detail) or "SD1.5 markers"
+        return False, f"incompatible SD1.5 LoRA ({why})"
+    if cfg_hint == "sdxl" or path_hints_sdxl(hint_path):
+        return True, "sdxl"
+    return False, f"could not confirm SDXL-compatible LoRA ({lora_path.name})"
+
+
 def pick_lora(files: list[RepoFile]) -> RepoFile | None:
     loras = [f for f in files if f.kind == "lora"]
     if not loras:
         return None
     def score(item: RepoFile) -> tuple:
         low = item.path.lower()
+        sd15 = 1 if path_hints_sd15(item.path) else 0
         in_lora_dir = 0 if ("/lora/" in f"/{low}" or low.startswith("lora/")) else 1
         named = 0 if "lora" in item.name.lower() else 1
-        return (in_lora_dir, named, -(item.size or 0), item.path)
+        return (sd15, in_lora_dir, named, -(item.size or 0), item.path)
     return sorted(loras, key=score)[0]
+
+
+def list_lora_candidates(files: list[RepoFile]) -> list[RepoFile]:
+    loras = [f for f in files if f.kind == "lora"]
+    if not loras:
+        return []
+    def score(item: RepoFile) -> tuple:
+        low = item.path.lower()
+        sd15 = 1 if path_hints_sd15(item.path) else 0
+        in_lora_dir = 0 if ("/lora/" in f"/{low}" or low.startswith("lora/")) else 1
+        named = 0 if "lora" in item.name.lower() else 1
+        return (sd15, in_lora_dir, named, -(item.size or 0), item.path)
+    return sorted(loras, key=score)
 
 
 def pick_sdxl_checkpoint(files: list[RepoFile]) -> RepoFile | None:
@@ -738,6 +909,63 @@ def write_image_manifest(image_dir: Path, payload: dict[str, Any]) -> Path:
     return path
 
 
+def read_image_manifest(image_dir: Path) -> dict[str, Any]:
+    path = image_dir / "active_image_model.json"
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def configured_lora_paths(image_dir: Path | None = None) -> list[str]:
+    dest_dir = image_dir or image_sync_dir()
+    found: list[str] = []
+    env = (os.getenv("SD_LORA_PATH") or "").strip()
+    if env:
+        found.append(env)
+    man = read_image_manifest(dest_dir)
+    raw = str(man.get("lora_path") or "").strip()
+    if raw and raw not in found:
+        found.append(raw)
+    return found
+
+
+def configured_lora_path(image_dir: Path | None = None) -> str | None:
+    paths = configured_lora_paths(image_dir)
+    return paths[0] if paths else None
+
+
+def clear_active_lora(image_dir: Path, *, reason: str) -> Path | None:
+    """Drop an incompatible LoRA from the manifest and .env so sd-node can use OpenVINO."""
+    manifest = read_image_manifest(image_dir)
+    env_lora = (os.getenv("SD_LORA_PATH") or "").strip()
+    man_lora = str(manifest.get("lora_path") or "").strip()
+    if not env_lora and not man_lora:
+        return None
+    manifest = dict(manifest)
+    manifest["lora_path"] = None
+    manifest["lora_file"] = None
+    manifest["lora_skip_reason"] = reason
+    manifest["updated_at"] = _now_iso()
+    path = write_image_manifest(image_dir, manifest)
+    update_env_file({"SD_LORA_PATH": ""})
+    return path
+
+
+def _configured_lora_incompatibility(image_dir: Path) -> str | None:
+    for current in configured_lora_paths(image_dir):
+        path = Path(current)
+        if not path.is_file():
+            continue
+        ok, reason = inspect_lora_sdxl_compat(path, remote_path=current)
+        if not ok:
+            return reason
+    return None
+
+
 _PATH_KEYS = {
     "chat_dir",
     "image_dir",
@@ -951,6 +1179,7 @@ def _sync_image(client: HfClient, state: dict[str, Any], result: dict[str, Any])
 
     dest_dir = image_sync_dir()
     dest_dir.mkdir(parents=True, exist_ok=True)
+    lora_candidates = list_lora_candidates(snap.files)
     lora_path = dest_dir / "lora" / Path(lora.path).name if lora else None
     ckpt_path = dest_dir / "checkpoints" / Path(ckpt.path).name if ckpt else None
     diffusers_dir = dest_dir / "diffusers" if diffusers_root is not None else None
@@ -966,6 +1195,16 @@ def _sync_image(client: HfClient, state: dict[str, Any], result: dict[str, Any])
         and (diffusers_dir is None or (diffusers_dir / "model_index.json").is_file())
     )
     if same:
+        incompat = _configured_lora_incompatibility(dest_dir)
+        if incompat:
+            clear_active_lora(dest_dir, reason=incompat)
+            result["skipped_image"] = True
+            result["image_reason"] = f"cleared incompatible LoRA: {incompat}"
+            image_state["lora_path"] = None
+            image_state["checked_at"] = _now_iso()
+            image_state["lora_skip_reason"] = incompat
+            state["image"] = image_state
+            return True
         result["image_reason"] = "unchanged sha"
         image_state["checked_at"] = _now_iso()
         state["image"] = image_state
@@ -980,9 +1219,68 @@ def _sync_image(client: HfClient, state: dict[str, Any], result: dict[str, Any])
         custom_model = str(diffusers_dir)
 
     active_lora = None
-    if lora is not None and lora_path is not None:
-        _download_repo_file(client, snap, lora, lora_path)
-        active_lora = str(lora_path)
+    chosen_lora = None
+    skip_reason = None
+    for cand in lora_candidates:
+        cand_path = dest_dir / "lora" / Path(cand.path).name
+        _download_repo_file(client, snap, cand, cand_path)
+        ok, reason = inspect_lora_sdxl_compat(cand_path, remote_path=cand.path)
+        if ok:
+            active_lora = str(cand_path)
+            chosen_lora = cand
+            break
+        skip_reason = reason
+
+    if lora_candidates and active_lora is None:
+        result["skipped_image"] = True
+        result["image_reason"] = f"skipped incompatible LoRA: {skip_reason}"
+        incompat = _configured_lora_incompatibility(dest_dir)
+        cleared = False
+        if incompat:
+            clear_active_lora(dest_dir, reason=incompat)
+            cleared = True
+            result["image_reason"] = f"cleared incompatible LoRA: {incompat}"
+        image_state = {
+            "repo": repo,
+            "sha": snap.sha,
+            "lora": lora.path if lora else None,
+            "checkpoint": ckpt.path if ckpt else None,
+            "diffusers": diffusers_root,
+            "lora_path": None,
+            "custom_model_path": custom_model,
+            "lora_skip_reason": skip_reason,
+            "checked_at": _now_iso(),
+        }
+        if custom_model:
+            trigger = _read_trigger(dest_dir)
+            scale = float(os.getenv("SD_LORA_SCALE") or DEFAULT_LORA_SCALE)
+            manifest = {
+                "custom_model_path": custom_model,
+                "lora_path": None,
+                "lora_scale": scale,
+                "lora_trigger": trigger,
+                "repo": repo,
+                "sha": snap.sha,
+                "lora_file": None,
+                "checkpoint_file": ckpt.path if ckpt else None,
+                "diffusers": diffusers_root,
+                "updated_at": _now_iso(),
+            }
+            manifest_path = write_image_manifest(dest_dir, manifest)
+            env_updates = {
+                "SD_LORA_SCALE": str(scale),
+                "SD_HF_MODELS_DIR": str(dest_dir),
+                "SD_CUSTOM_MODEL_PATH": custom_model,
+                "SD_LORA_PATH": "",
+            }
+            update_env_file(env_updates)
+            image_state["manifest"] = str(manifest_path)
+            image_state["synced_at"] = _now_iso()
+            state["image"] = image_state
+            result["image_manifest"] = manifest
+            return True
+        state["image"] = image_state
+        return cleared
 
     trigger = _read_trigger(dest_dir)
     scale = float(os.getenv("SD_LORA_SCALE") or DEFAULT_LORA_SCALE)
@@ -993,7 +1291,7 @@ def _sync_image(client: HfClient, state: dict[str, Any], result: dict[str, Any])
         "lora_trigger": trigger,
         "repo": repo,
         "sha": snap.sha,
-        "lora_file": lora.path if lora else None,
+        "lora_file": chosen_lora.path if chosen_lora else (lora.path if lora else None),
         "checkpoint_file": ckpt.path if ckpt else None,
         "diffusers": diffusers_root,
         "updated_at": _now_iso(),

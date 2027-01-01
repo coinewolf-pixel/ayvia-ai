@@ -9,6 +9,49 @@ ROOT = Path(__file__).resolve().parent.parent
 SD_NODE = ROOT / "image_node" / "sd_node.py"
 
 
+def safetensors_bytes(tensors: dict[str, list[int]]) -> bytes:
+    import json
+
+    header: dict = {"__metadata__": {"format": "pt"}}
+    offset = 0
+    payload = bytearray()
+    for name, shape in tensors.items():
+        count = 1
+        for dim in shape:
+            count *= max(int(dim), 1)
+        nbytes = count * 4
+        header[name] = {"dtype": "F32", "shape": list(shape), "data_offsets": [offset, offset + nbytes]}
+        payload.extend(b"\0" * nbytes)
+        offset += nbytes
+    raw = json.dumps(header, separators=(",", ":")).encode("utf-8")
+    pad = (8 - (len(raw) % 8)) % 8
+    raw = raw + (b" " * pad)
+    return len(raw).to_bytes(8, "little") + raw + bytes(payload)
+
+
+def write_sdxl_lora(path: Path) -> Path:
+    path.write_bytes(
+        safetensors_bytes(
+            {
+                "unet.down_blocks.1.attentions.0.transformer_blocks.0.attn2.to_k.lora_A.weight": [2, 2048],
+                "text_encoder_2.text_model.encoder.layers.0.self_attn.q_proj.lora_A.weight": [2, 1280],
+            }
+        )
+    )
+    return path
+
+
+def write_sd15_lora(path: Path) -> Path:
+    path.write_bytes(
+        safetensors_bytes(
+            {
+                "base_model.model.down_blocks.0.attentions.0.transformer_blocks.0.attn2.to_k.lora_A.weight": [16, 768],
+            }
+        )
+    )
+    return path
+
+
 def _load_sd_node(name: str = "ayvia_sd_node_openvino"):
     spec = importlib.util.spec_from_file_location(name, SD_NODE)
     mod = importlib.util.module_from_spec(spec)
@@ -182,7 +225,7 @@ def test_active_lora_or_custom_model_stays_on_pytorch(tmp_path, monkeypatch):
     sd = _load_sd_node("ayvia_sd_node_backend_lora")
     ov = _fake_ov_dir(tmp_path)
     lora = tmp_path / "face.safetensors"
-    lora.write_bytes(b"lora")
+    write_sdxl_lora(lora)
     custom = tmp_path / "custom.safetensors"
     custom.write_bytes(b"ckpt")
     assert (
@@ -264,3 +307,53 @@ def test_status_includes_backend_field(monkeypatch):
     assert "model_index.json" in export_src
     assert "openvino_model.xml" in export_src
     assert '"unet"' in export_src
+
+
+def test_incompatible_sd15_lora_keeps_openvino_selection(tmp_path, monkeypatch):
+    sd = _load_sd_node("ayvia_sd_node_backend_sd15_guard")
+    ov = _fake_ov_dir(tmp_path)
+    lora = tmp_path / "adapter_model.safetensors"
+    write_sd15_lora(lora)
+    assert sd.lora_sdxl_incompatibility(str(lora))
+    assert (
+        sd.select_cpu_backend(
+            device="cpu",
+            backend_pref="auto",
+            active_lora=None,
+            ov_directory=ov,
+            ov_available=True,
+        )
+        == "openvino"
+    )
+
+    calls = _patch_pytorch_runtime(sd, monkeypatch, tmp_path)
+    monkeypatch.setattr(sd, "ov_dir", lambda: ov)
+    monkeypatch.setattr(sd, "optimum_ov_importable", lambda: True)
+    monkeypatch.setenv("SD_CPU_BACKEND", "auto")
+    fake_txt = _FakePipe()
+    fake_img = _FakePipe()
+    ov_calls = {"n": 0}
+
+    def ov_loader(_path):
+        ov_calls["n"] += 1
+        return fake_txt, fake_img
+
+    monkeypatch.setattr(sd, "_load_openvino_pipelines", ov_loader)
+    active = sd.load_runtime(
+        {
+            "custom_model": None,
+            "active_lora": str(lora),
+            "lora_scale": 0.8,
+            "lora_trigger": "",
+            "hf_manifest": None,
+        }
+    )
+    assert ov_calls["n"] == 1
+    assert calls["default"] == 0
+    assert active["backend"] == "openvino"
+    assert active["active_lora"] is None
+    assert active["load_error"]
+    assert "SD1.5" in active["load_error"] or "768" in active["load_error"]
+    status = sd.status_payload()
+    assert status["backend"] == "openvino"
+    assert status["active_lora"] is None

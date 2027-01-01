@@ -17,6 +17,42 @@ from tests.conftest import register
 ROOT = Path(__file__).resolve().parent.parent
 
 
+def safetensors_bytes(tensors: dict[str, list[int]]) -> bytes:
+    header: dict = {"__metadata__": {"format": "pt"}}
+    offset = 0
+    payload = bytearray()
+    for name, shape in tensors.items():
+        count = 1
+        for dim in shape:
+            count *= max(int(dim), 1)
+        nbytes = count * 4
+        header[name] = {"dtype": "F32", "shape": list(shape), "data_offsets": [offset, offset + nbytes]}
+        payload.extend(b"\0" * nbytes)
+        offset += nbytes
+    raw = json.dumps(header, separators=(",", ":")).encode("utf-8")
+    pad = (8 - (len(raw) % 8)) % 8
+    raw = raw + (b" " * pad)
+    return len(raw).to_bytes(8, "little") + raw + bytes(payload)
+
+
+def sdxl_lora_bytes() -> bytes:
+    return safetensors_bytes(
+        {
+            "unet.down_blocks.1.attentions.0.transformer_blocks.0.attn2.to_k.lora_A.weight": [2, 2048],
+            "text_encoder_2.text_model.encoder.layers.0.self_attn.q_proj.lora_A.weight": [2, 1280],
+        }
+    )
+
+
+def sd15_lora_bytes() -> bytes:
+    return safetensors_bytes(
+        {
+            "base_model.model.down_blocks.0.attentions.0.transformer_blocks.0.attn2.to_k.lora_A.weight": [16, 768],
+            "base_model.model.down_blocks.0.attentions.0.transformer_blocks.0.attn2.to_v.lora_A.weight": [16, 768],
+        }
+    )
+
+
 def _load_sd_node():
     spec = importlib.util.spec_from_file_location("ayvia_sd_node", ROOT / "image_node" / "sd_node.py")
     mod = importlib.util.module_from_spec(spec)
@@ -88,6 +124,9 @@ def sync_env(tmp_path, monkeypatch):
     monkeypatch.delenv("HF_IMAGE_MODELS_REPO", raising=False)
     monkeypatch.delenv("HF_CHAT_GGUF_PATTERN", raising=False)
     monkeypatch.delenv("SD_LORA_TRIGGER", raising=False)
+    monkeypatch.delenv("SD_LORA_PATH", raising=False)
+    monkeypatch.delenv("SD_LORA_SCALE", raising=False)
+    monkeypatch.delenv("SD_CUSTOM_MODEL_PATH", raising=False)
     sync.reset_for_tests()
     yield {
         "tmp": tmp_path,
@@ -133,7 +172,7 @@ def test_pick_gguf_prefers_q4_k_m():
 
 
 def test_no_gguf_leaves_gemma_untouched(sync_env):
-    blob = b"lora-bytes-" + b"x" * 40
+    blob = sdxl_lora_bytes()
     sha = hashlib.sha256(blob).hexdigest()
     fake = FakeHf(
         {
@@ -248,7 +287,7 @@ def test_hf_sync_unit_allows_long_downloads_and_enable_script():
 
 def test_unchanged_sha_skips_download_and_restart(sync_env):
     gguf = b"gguf-" + b"z" * 50
-    lora = b"lora-" + b"w" * 50
+    lora = sdxl_lora_bytes()
     fake = FakeHf(
         {
             "wolf77771/ayvia-models": {
@@ -504,3 +543,148 @@ def test_server_exposes_real_hf_sync_routes(iso_env, monkeypatch):
         root = client.get("/").json()
         assert "/api/hf-sync/status" in root["endpoints"]
         assert "/api/hf-sync/run" in root["endpoints"]
+
+
+def test_sd15_vs_sdxl_lora_header_detection(tmp_path):
+    sd15 = tmp_path / "adapter_model.safetensors"
+    sdxl = tmp_path / "face_sdxl.safetensors"
+    sd15.write_bytes(sd15_lora_bytes())
+    sdxl.write_bytes(sdxl_lora_bytes())
+
+    ok15, reason15 = sync.inspect_lora_sdxl_compat(
+        sd15, remote_path="ayvia_sd15_lora/adapter_model.safetensors"
+    )
+    okxl, reasonxl = sync.inspect_lora_sdxl_compat(sdxl, remote_path="lora/face_sdxl.safetensors")
+    assert ok15 is False
+    assert "SD1.5" in reason15 or "768" in reason15
+    assert okxl is True
+    assert reasonxl == "sdxl"
+
+    header = sync.read_safetensors_header(sd15)
+    assert "base_model.model.down_blocks.0.attentions.0.transformer_blocks.0.attn2.to_k.lora_A.weight" in header
+    # Header-only read must not require the tensor payload to stay mapped as a full model.
+    assert sd15.stat().st_size > 8
+
+
+def test_sync_skips_sd15_lora_and_does_not_write_env(sync_env):
+    blob = sd15_lora_bytes()
+    fake = FakeHf(
+        {
+            "wolf77771/ayvia-models": {
+                "sha": "sd15sha",
+                "files": [
+                    {
+                        "path": "ayvia_sd15_lora/adapter_model.safetensors",
+                        "size": len(blob),
+                    }
+                ],
+                "blobs": {"ayvia_sd15_lora/adapter_model.safetensors": blob},
+            }
+        }
+    )
+    result = sync.run_sync(client=fake, ollama_runner=lambda cmd: None)
+    assert result["ok"] is True
+    assert result["image_updated"] is False
+    assert result["skipped_image"] is True
+    assert "incompatible" in (result.get("image_reason") or "").lower() or "sd1.5" in (
+        result.get("image_reason") or ""
+    ).lower()
+    env = sync_env["env_file"].read_text(encoding="utf-8")
+    assert "SD_LORA_PATH=" not in env
+    assert not (sync_env["image_dir"] / "active_image_model.json").exists()
+    state = json.loads(sync_env["state_file"].read_text(encoding="utf-8"))
+    assert state["image"]["sha"] == "sd15sha"
+    assert state["image"]["lora_path"] is None
+
+
+def test_sync_clears_previously_activated_sd15_lora(sync_env):
+    blob = sd15_lora_bytes()
+    image_dir = sync_env["image_dir"]
+    lora_path = image_dir / "lora" / "adapter_model.safetensors"
+    lora_path.parent.mkdir(parents=True)
+    lora_path.write_bytes(blob)
+    manifest = {
+        "custom_model_path": None,
+        "lora_path": str(lora_path),
+        "lora_scale": 0.8,
+        "lora_trigger": "",
+        "repo": "wolf77771/ayvia-models",
+        "sha": "f4b2c6e1bc375449de8badaa0c463219fcf0ac96",
+        "lora_file": "ayvia_sd15_lora/adapter_model.safetensors",
+    }
+    (image_dir / "active_image_model.json").write_text(json.dumps(manifest), encoding="utf-8")
+    env_file = sync_env["env_file"]
+    env_file.write_text(env_file.read_text(encoding="utf-8") + f"SD_LORA_PATH={lora_path}\n", encoding="utf-8")
+    sync.save_state(
+        {
+            "image": {
+                "repo": "wolf77771/ayvia-models",
+                "sha": "f4b2c6e1bc375449de8badaa0c463219fcf0ac96",
+                "lora": "ayvia_sd15_lora/adapter_model.safetensors",
+                "checkpoint": None,
+                "diffusers": None,
+                "lora_path": str(lora_path),
+            }
+        }
+    )
+    fake = FakeHf(
+        {
+            "wolf77771/ayvia-models": {
+                "sha": "f4b2c6e1bc375449de8badaa0c463219fcf0ac96",
+                "files": [
+                    {
+                        "path": "ayvia_sd15_lora/adapter_model.safetensors",
+                        "size": len(blob),
+                    }
+                ],
+                "blobs": {"ayvia_sd15_lora/adapter_model.safetensors": blob},
+            }
+        }
+    )
+    result = sync.run_sync(client=fake, ollama_runner=lambda cmd: None)
+    assert result["image_updated"] is True
+    assert "cleared incompatible LoRA" in (result.get("image_reason") or "")
+    cleared = json.loads((image_dir / "active_image_model.json").read_text(encoding="utf-8"))
+    assert cleared["lora_path"] is None
+    env = env_file.read_text(encoding="utf-8")
+    assert "SD_LORA_PATH=\n" in env or env.rstrip().endswith("SD_LORA_PATH=")
+    second = sync.run_sync(client=fake, ollama_runner=lambda cmd: None)
+    assert second["noop"] is True
+    assert second["image_reason"] == "unchanged sha"
+
+
+def test_unchanged_sha_does_not_call_ollama_or_verify(sync_env):
+    gguf = b"gguf-" + b"n" * 40
+    lora = sdxl_lora_bytes()
+    fake = FakeHf(
+        {
+            "wolf77771/ayvia-models": {
+                "sha": "noopsha",
+                "files": [
+                    {"path": "model-Q4_K_M.gguf", "size": len(gguf)},
+                    {"path": "lora/face.safetensors", "size": len(lora)},
+                ],
+                "blobs": {"model-Q4_K_M.gguf": gguf, "lora/face.safetensors": lora},
+            }
+        }
+    )
+    created = []
+    verified = []
+    first = sync.run_sync(
+        client=fake,
+        ollama_runner=lambda cmd: created.append(cmd),
+        verify_runner=lambda name: verified.append(name),
+    )
+    assert first["chat_updated"] is True
+    created.clear()
+    verified.clear()
+    second = sync.run_sync(
+        client=fake,
+        ollama_runner=lambda cmd: created.append(cmd),
+        verify_runner=lambda name: verified.append(name),
+    )
+    assert second["noop"] is True
+    assert created == []
+    assert verified == []
+    assert second["chat_reason"] == "unchanged sha"
+    assert second["image_reason"] == "unchanged sha"
