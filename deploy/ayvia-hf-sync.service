@@ -13,3 +13,4 @@ Environment=HF_AUTO_RESTART=1
 EnvironmentFile=-/home/ayvia/ayvia-ai/.env
 ExecStart=/home/ayvia/ayvia-ai/venv/bin/python /home/ayvia/ayvia-ai/hf_model_sync.py
 Nice=10
+TimeoutStartSec=0

@@ -221,6 +221,26 @@ def classify_repo_files(files: list[RepoFile]) -> list[RepoFile]:
     return out
 
 
+def _pick_chat_gguf(files: list[RepoFile], chat_state: dict[str, Any]) -> RepoFile | None:
+    """Новый .gguf в репо важнее старого файла с привычным квантом."""
+    ggufs = [f for f in files if f.kind == "gguf"]
+    if not ggufs:
+        return None
+    prev = str((chat_state or {}).get("filename") or "").strip()
+    if prev:
+        newcomers = [f for f in ggufs if f.path != prev]
+        still_prev = any(f.path == prev for f in ggufs)
+        if newcomers:
+            picked = pick_gguf(newcomers)
+            if picked is not None:
+                return picked
+        if still_prev:
+            for item in ggufs:
+                if item.path == prev:
+                    return item
+    return pick_gguf(ggufs)
+
+
 def pick_gguf(files: list[RepoFile], pattern: str | None = None) -> RepoFile | None:
     ggufs = [f for f in files if f.kind == "gguf"]
     if not ggufs:
@@ -470,7 +490,12 @@ class HfClient:
                         written += len(chunk)
             else:
                 req = urllib.request.Request(url, headers=headers)
-                with urllib.request.urlopen(req, timeout=600) as resp:
+                timeout = 3600.0
+                try:
+                    timeout = max(60.0, float(os.getenv("HF_DOWNLOAD_TIMEOUT", "3600")))
+                except Exception:
+                    timeout = 3600.0
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
                     etag = _header_etag(resp.headers)
                     with part.open("wb") as out:
                         while True:
@@ -592,6 +617,40 @@ def run_ollama_create(model_name: str, modelfile: Path, runner: Callable | None 
     if proc.returncode != 0:
         err = (proc.stderr or proc.stdout or "").strip()[:800]
         raise RuntimeError(f"ollama create failed ({proc.returncode}): {err}")
+
+
+def verify_ollama_model(model_name: str, runner: Callable | None = None) -> None:
+    """Проверить, что новая модель реально грузится, прежде чем делать её активной."""
+    if runner is not None:
+        runner(model_name)
+        return
+    show = subprocess.run(
+        ["ollama", "show", model_name], capture_output=True, text=True, timeout=60
+    )
+    if show.returncode != 0:
+        err = (show.stderr or show.stdout or "").strip()[:400]
+        raise RuntimeError(f"ollama show {model_name} failed: {err}")
+    payload = json.dumps(
+        {
+            "model": model_name,
+            "prompt": "ok",
+            "stream": False,
+            "options": {"num_predict": 1},
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        "http://127.0.0.1:11434/api/generate",
+        data=payload,
+        headers={"Content-Type": "application/json", "User-Agent": USER_AGENT},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=180) as resp:
+            raw = resp.read().decode("utf-8", "replace")
+    except Exception as e:
+        raise RuntimeError(f"ollama generate check failed for {model_name}: {e}") from e
+    if not raw.strip():
+        raise RuntimeError(f"ollama generate check returned empty body for {model_name}")
 
 
 def restart_service(unit: str, runner: Callable | None = None) -> bool:
@@ -743,6 +802,7 @@ def run_sync(
     client: HfClient | None = None,
     ollama_runner: Callable | None = None,
     restart_runner: Callable | None = None,
+    verify_runner: Callable | None = None,
 ) -> dict[str, Any]:
     load_dotenv_file()
     started = time.time()
@@ -762,7 +822,9 @@ def run_sync(
         chat_changed = False
         image_changed = False
         try:
-            chat_changed = _sync_chat(hf, state, result, ollama_runner=ollama_runner)
+            chat_changed = _sync_chat(
+                hf, state, result, ollama_runner=ollama_runner, verify_runner=verify_runner
+            )
         except Exception as e:
             result["ok"] = False
             result["errors"].append(f"chat: {type(e).__name__}: {e}")
@@ -807,11 +869,12 @@ def _sync_chat(
     state: dict[str, Any],
     result: dict[str, Any],
     ollama_runner: Callable | None = None,
+    verify_runner: Callable | None = None,
 ) -> bool:
     repo = chat_repo()
     snap = client.snapshot(repo)
-    gguf = pick_gguf(snap.files)
     chat_state = dict(state.get("chat") or {})
+    gguf = _pick_chat_gguf(snap.files, chat_state)
     result["chat_repo"] = repo
     result["chat_sha"] = snap.sha
     if gguf is None:
@@ -841,6 +904,10 @@ def _sync_chat(
     model_name = ollama_model_name(gguf.name)
     modelfile = write_modelfile(dest, dest_dir / "Modelfile")
     run_ollama_create(model_name, modelfile, runner=ollama_runner)
+    if verify_runner is not None:
+        verify_ollama_model(model_name, runner=verify_runner)
+    elif ollama_runner is None and not _in_tests():
+        verify_ollama_model(model_name)
     update_env_file(
         {
             "AYVIA_MODEL": model_name,

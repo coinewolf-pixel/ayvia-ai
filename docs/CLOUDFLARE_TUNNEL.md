@@ -35,7 +35,8 @@ curl -s https://newai.ayvia.am/v1/health
 ## WebSocket (агент / signaling)
 Cloudflare Tunnel поддерживает WebSocket. Пути:
 - `/ws/signal/{room}`
-- длинные `/assistant` — увеличь timeout в dashboard Tunnel при необходимости.
+- длинные `/assistant` идут SSE-потоком с keepalive, чтобы туннель не рвал ответ.
+- origin должен смотреть на `http://127.0.0.1:8187`, не на ComfyUI `:8188`.
 
 ## Смена имени
 ```bash

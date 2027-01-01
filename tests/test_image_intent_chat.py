@@ -142,7 +142,9 @@ def test_frontend_retries_chat_and_reports_timeout():
     js = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
     html = (ROOT / "web" / "app.html").read_text(encoding="utf-8")
     assert "fetchRetry" in js
+    assert "postAssistant" in js
+    assert "readAssistantSse" in js
     assert "netErrText" in js
     assert "Сервер долго не отвечает" in js
     assert "95000" in js
-    assert "app.js?v=20261226-1" in html
+    assert "app.js?v=20270101-1" in html

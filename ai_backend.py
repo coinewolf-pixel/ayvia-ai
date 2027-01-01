@@ -198,26 +198,49 @@ def _build_system(vision: bool) -> str:
 
 def _chat_timeout(vision: bool) -> float:
     if vision:
-        raw = os.getenv("AYVIA_VISION_TIMEOUT", "40")
-        default = 40.0
+        raw = os.getenv("AYVIA_VISION_TIMEOUT", "70")
+        default = 70.0
     else:
-        raw = os.getenv("AYVIA_CHAT_TIMEOUT", "90")
-        default = 90.0
+        raw = os.getenv("AYVIA_CHAT_TIMEOUT", "120")
+        default = 120.0
     try:
         return max(8.0, float(raw))
     except Exception:
         return default
 
 
-def chat(messages: list[dict], model: str | None = None, max_tokens: int = 700,
-         temperature: float = 0.7, vision: bool = False, _cjk_retry: bool = False) -> str:
-    from reply_guard import (
-        RU_FALLBACK,
-        RU_RETRY_INSTRUCTION,
-        guard_reply,
-        last_user_text,
-        prepare_image_messages,
-    )
+def _ollama_options() -> dict:
+    opts: dict = {
+        "repeat_penalty": 1.18,
+        "repeat_last_n": 256,
+        "num_ctx": 8192,
+    }
+    try:
+        opts["num_ctx"] = max(2048, int(os.getenv("AYVIA_NUM_CTX", "8192")))
+    except Exception:
+        opts["num_ctx"] = 8192
+    raw_threads = (os.getenv("AYVIA_NUM_THREAD") or os.getenv("OLLAMA_NUM_THREAD") or "").strip()
+    if raw_threads:
+        try:
+            opts["num_thread"] = max(1, int(raw_threads))
+        except Exception:
+            pass
+    return opts
+
+
+def _ollama_extra_body() -> dict:
+    keep = (os.getenv("OLLAMA_KEEP_ALIVE") or "30m").strip() or "30m"
+    return {"keep_alive": keep, "options": _ollama_options()}
+
+
+def _prepare_completion(
+    messages: list[dict],
+    model: str | None,
+    max_tokens: int,
+    temperature: float,
+    vision: bool,
+) -> tuple[object, dict, str]:
+    from reply_guard import last_user_text, prepare_image_messages
 
     if vision:
         p = pick_vision()
@@ -257,29 +280,39 @@ def chat(messages: list[dict], model: str | None = None, max_tokens: int = 700,
         full = pack_messages(full)
     except Exception:
         pass
-    chat_timeout = _chat_timeout(vision)
     create_kwargs = dict(
         model=mdl, messages=full, temperature=min(temperature, 0.55), max_tokens=max_tokens,
         frequency_penalty=0.6, presence_penalty=0.4,
-        timeout=chat_timeout,
+        timeout=_chat_timeout(vision),
     )
     if p in ("local", "local_vision") or "11434" in str(getattr(client, "base_url", "") or ""):
-        create_kwargs["extra_body"] = {
-            "options": {
-                "repeat_penalty": 1.18,
-                "repeat_last_n": 256,
-                "num_ctx": 8192,
-            }
-        }
-    resp = client.chat.completions.create(**create_kwargs)
-    ans = resp.choices[0].message.content or ""
-    ans = re.sub(r"<think>.*?</think>\s*", "", ans, flags=re.S)
-    ans = ans.strip()
+        create_kwargs["extra_body"] = _ollama_extra_body()
+    return client, create_kwargs, last_user_text(messages)
+
+
+def _finalize_answer(
+    messages: list[dict],
+    ans: str,
+    *,
+    model: str | None,
+    max_tokens: int,
+    temperature: float,
+    vision: bool,
+    cjk_retry: bool,
+) -> str:
+    from reply_guard import (
+        RU_FALLBACK,
+        RU_RETRY_INSTRUCTION,
+        guard_reply,
+        last_user_text,
+    )
+
+    ans = re.sub(r"<think>.*?</think>\s*", "", ans or "", flags=re.S).strip()
     user_text = last_user_text(messages)
     cleaned, needs_retry = guard_reply(user_text, ans)
     if cleaned:
         return cleaned
-    if needs_retry and not _cjk_retry:
+    if needs_retry and not cjk_retry:
         retry_messages = [
             {"role": "system", "content": RU_RETRY_INSTRUCTION},
             *(messages or []),
@@ -301,6 +334,49 @@ def chat(messages: list[dict], model: str | None = None, max_tokens: int = 700,
     if needs_retry:
         return RU_FALLBACK
     return ans
+
+
+def chat(messages: list[dict], model: str | None = None, max_tokens: int = 700,
+         temperature: float = 0.7, vision: bool = False, _cjk_retry: bool = False) -> str:
+    client, create_kwargs, _user_text = _prepare_completion(
+        messages, model, max_tokens, temperature, vision,
+    )
+    resp = client.chat.completions.create(**create_kwargs)
+    ans = resp.choices[0].message.content or ""
+    return _finalize_answer(
+        messages, ans, model=model, max_tokens=max_tokens,
+        temperature=temperature, vision=vision, cjk_retry=_cjk_retry,
+    )
+
+
+def chat_stream(
+    messages: list[dict],
+    model: str | None = None,
+    max_tokens: int = 700,
+    temperature: float = 0.7,
+    vision: bool = False,
+):
+    """Поток токенов чата. Последний yield — полный итоговый текст после guard."""
+    client, create_kwargs, _user_text = _prepare_completion(
+        messages, model, max_tokens, temperature, vision,
+    )
+    create_kwargs["stream"] = True
+    chunks: list[str] = []
+    stream = client.chat.completions.create(**create_kwargs)
+    for event in stream:
+        try:
+            delta = event.choices[0].delta.content or ""
+        except Exception:
+            delta = ""
+        if not delta:
+            continue
+        chunks.append(delta)
+        yield {"type": "token", "text": delta}
+    final = _finalize_answer(
+        messages, "".join(chunks), model=model, max_tokens=max_tokens,
+        temperature=temperature, vision=vision, cjk_retry=False,
+    )
+    yield {"type": "done", "text": final}
 
 def set_provider(provider: str, api_key: str | None = None, model: str | None = None,
                  base_url: str | None = None):

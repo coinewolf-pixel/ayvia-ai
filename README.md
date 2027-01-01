@@ -160,3 +160,4 @@ journalctl -u ayvia-ai -n 20 --no-pager
 - `gpu_pool.py` / `worker.py` — честная система кредитов за реальную работу.
 - `web/app.html` — интерфейс чата. `web/admin.html` — настройки (провайдеры, зрение, голос, движок картинок).
 - `deploy/` — systemd-юниты, nginx, скрипты установки.
+- Hugging Face авто-синк обученных моделей: `docs/HF_SYNC.md`, таймер `sudo bash deploy/enable-hf-sync.sh`.

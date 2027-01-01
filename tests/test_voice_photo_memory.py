@@ -313,8 +313,12 @@ def test_ollama_repeat_penalty_and_frontend_recovery_hooks():
     assert "repeat_penalty" in backend
     assert "1.18" in backend
     assert "repeat_last_n" in backend
+    assert "chat_stream" in backend
+    assert "keep_alive" in backend
     assert "recoverSessionTasks" in js
+    assert "reconnectStudio" in js
+    assert "messagesForRequest" in js
     assert "syncTaskBubbles" in js
     assert "data-task-id" in js
     assert 'JSON.stringify({ text: t, voice: currentVoice, bot_id: currentBotId })' in js
-    assert "app.js?v=20261226-1" in html
+    assert "app.js?v=20270101-1" in html

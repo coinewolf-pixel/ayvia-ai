@@ -239,7 +239,7 @@ def get_memory(account_id: str, bot_id: str, user: dict = Depends(current_user))
 
 
 @router.get("/{account_id}/{bot_id}/history")
-def get_history(account_id: str, bot_id: str, limit: int = 80, user: dict = Depends(current_user)):
+def get_history(account_id: str, bot_id: str, limit: int = 0, user: dict = Depends(current_user)):
     uid = _uid(user, account_id)
     try:
         bm.get_bot(uid, bot_id)

@@ -8,11 +8,13 @@ tunnel: REPLACE_TUNNEL_ID
 credentials-file: /home/ayvia/.cloudflared/REPLACE_TUNNEL_ID.json
 
 ingress:
-  # newai → порт 8188 (ComfyUI / сервис на 8188)
+  # newai → Ayvia FastAPI :8187 (не ComfyUI :8188)
   - hostname: newai.ayvia.am
-    service: http://127.0.0.1:8188
+    service: http://127.0.0.1:8187
     originRequest:
       connectTimeout: 30s
+      keepAliveTimeout: 90s
+      tcpKeepAlive: 30s
       httpHostHeader: newai.ayvia.am
 
   # при необходимости API на другом поддомене:

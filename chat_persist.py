@@ -8,7 +8,7 @@ import re
 from typing import Any
 
 import core_store as store
-from context_pack import content_to_text, format_memory, pack_messages
+from context_pack import content_to_text, format_memory, overflow_summary, pack_messages, pack_with_overflow
 
 _NAME_RE = re.compile(
     r"(?:меня зовут|my name is|i am|i'm|im)\s+([A-Za-zА-Яа-яЁё]{2,40})",
@@ -124,7 +124,7 @@ def append_message(
     return {"id": mid, "session_id": session_id, "role": role, "content": content, "created_at": ts}
 
 
-def load_messages(session_id: str, limit: int = 200) -> list[dict]:
+def load_messages(session_id: str, limit: int = 0) -> list[dict]:
     store.init()
     rows = store.query(
         "SELECT id, role, content, extra_json, created_at FROM messages "
@@ -148,9 +148,46 @@ def load_messages(session_id: str, limit: int = 200) -> list[dict]:
     return out
 
 
-def as_llm_messages(session_id: str, limit: int = 40) -> list[dict]:
+def as_llm_messages(session_id: str, limit: int = 0) -> list[dict]:
     msgs = load_messages(session_id, limit=limit)
     return [{"role": m["role"], "content": m["content"]} for m in msgs if m.get("role") in ("user", "assistant", "system")]
+
+
+def public_messages(messages: list[dict]) -> list[dict]:
+    """Для UI: не тащим гигантский base64, если файл уже лежит в /media."""
+    out = []
+    for m in messages or []:
+        item = dict(m)
+        extra = dict(item.get("extra") or {})
+        media_id = str(extra.get("media_id") or "").strip()
+        if media_id:
+            extra.pop("image_b64", None)
+            extra["image"] = True
+            extra["media_url"] = f"/media/{media_id}"
+            item["extra"] = extra
+        elif extra:
+            item["extra"] = extra
+        out.append(item)
+    return out
+
+
+def save_session_summary(session_id: str, summary: str) -> None:
+    sid = (session_id or "").strip()
+    if not sid:
+        return
+    store.init()
+    store.execute(
+        "UPDATE sessions SET summary_text=? WHERE id=?",
+        ((summary or "")[:8000], sid),
+    )
+
+
+def session_summary(session_id: str | None) -> str:
+    sid = (session_id or "").strip()
+    if not sid:
+        return ""
+    sess = get_session(sid)
+    return str((sess or {}).get("summary_text") or "").strip()
 
 
 def remember(
@@ -263,7 +300,7 @@ def messages_for_llm(
     session_id: str | None,
     incoming: list[dict] | None,
     bot_id: str | None = None,
-    limit: int = 80,
+    limit: int = 0,
 ) -> list[dict]:
     stored: list[dict] = []
     sid = (session_id or "").strip()
@@ -294,11 +331,25 @@ def packed_for_llm(
     session_id: str | None = None,
 ) -> list[dict]:
     turns = messages_for_llm(account_id, session_id, messages, bot_id=bot_id) if session_id or bot_id else messages
-    return pack_messages(
+    packed, dropped = pack_with_overflow(
         turns,
         memory_block=memory_block(account_id, bot_id=bot_id),
         extra_system=extra_system,
     )
+    summary = overflow_summary(dropped)
+    sid = (session_id or "").strip()
+    if sid:
+        save_session_summary(sid, summary)
+    if summary:
+        note = "Ранее в этом чате (реальные реплики, не выдумывай сверх этого):\n" + summary
+        if packed and packed[0].get("role") == "system":
+            packed[0] = {
+                "role": "system",
+                "content": (str(packed[0].get("content") or "") + "\n\n" + note).strip(),
+            }
+        else:
+            packed = [{"role": "system", "content": note}, *packed]
+    return packed
 
 
 def record_turn(
