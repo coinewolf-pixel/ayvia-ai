@@ -143,6 +143,162 @@ def read_active_image_manifest(directory: Path | None = None) -> dict:
         return {}
 
 
+_SD15_PATH_RE = re.compile(
+    r"(?:^|[^a-z0-9])(?:sd[\-_]?1[\-_]?5|sd15|sdv1[\-_]?5|"
+    r"stable[\-_]?diffusion[\-_]?v?1[\-_]?5)(?:[^a-z0-9]|$)",
+    re.I,
+)
+_SDXL_PATH_RE = re.compile(r"(?:^|[^a-z0-9])sdxl(?:[^a-z0-9]|$)", re.I)
+_SAFETENSORS_HEADER_MAX = 16 * 1024 * 1024
+
+
+def _path_hints_sd15(path: str | None) -> bool:
+    return bool(_SD15_PATH_RE.search((path or "").replace("\\", "/")))
+
+
+def _path_hints_sdxl(path: str | None) -> bool:
+    return bool(_SDXL_PATH_RE.search((path or "").replace("\\", "/")))
+
+
+def read_safetensors_header(path: Path | str) -> dict:
+    """Read only the safetensors JSON header. Tensor payloads stay on disk."""
+    with Path(path).open("rb") as fh:
+        raw_len = fh.read(8)
+        if len(raw_len) != 8:
+            raise ValueError("truncated safetensors header length")
+        header_len = int.from_bytes(raw_len, "little")
+        if header_len <= 1 or header_len > _SAFETENSORS_HEADER_MAX:
+            raise ValueError(f"invalid safetensors header length {header_len}")
+        raw = fh.read(header_len)
+        if len(raw) != header_len:
+            raise ValueError("truncated safetensors header")
+    data = json.loads(raw.decode("utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("safetensors header is not an object")
+    return data
+
+
+def _lora_tensor_items(header: dict) -> list[tuple[str, list[int]]]:
+    items: list[tuple[str, list[int]]] = []
+    for key, info in header.items():
+        if key == "__metadata__" or not isinstance(info, dict):
+            continue
+        shape = info.get("shape") or []
+        dims: list[int] = []
+        if isinstance(shape, list):
+            for dim in shape:
+                try:
+                    dims.append(int(dim))
+                except Exception:
+                    continue
+        items.append((str(key), dims))
+    return items
+
+
+def _is_cross_attn_kv(name: str) -> bool:
+    low = name.lower().replace("-", "_")
+    if "attn2" not in low and "cross_attn" not in low:
+        return False
+    return "to_k" in low or "to_v" in low
+
+
+def _has_sdxl_text_encoder_keys(names: list[str]) -> bool:
+    for name in names:
+        low = name.lower()
+        if (
+            "text_encoder_2" in low
+            or "lora_te2" in low
+            or ".te2." in low
+            or low.startswith("te2.")
+            or "conditioner.embedders.1" in low
+        ):
+            return True
+    return False
+
+
+def _has_sd15_text_encoder_keys(names: list[str]) -> bool:
+    has_te = False
+    for name in names:
+        low = name.lower()
+        if "text_encoder_2" in low or "lora_te2" in low:
+            return False
+        if "text_encoder" in low or "lora_te_" in low or "lora_te." in low:
+            has_te = True
+    return has_te
+
+
+def _cross_attn_dims(items: list[tuple[str, list[int]]]) -> set[int]:
+    dims: set[int] = set()
+    for name, shape in items:
+        if not _is_cross_attn_kv(name):
+            continue
+        for dim in shape:
+            if dim in {768, 1024, 1280, 2048}:
+                dims.add(dim)
+    return dims
+
+
+def _adapter_config_hint(lora_path: Path) -> str | None:
+    cfg_path = Path(lora_path).with_name("adapter_config.json")
+    if not cfg_path.is_file():
+        parent_cfg = Path(lora_path).parent / "adapter_config.json"
+        cfg_path = parent_cfg if parent_cfg.is_file() else cfg_path
+    if not cfg_path.is_file():
+        return None
+    try:
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+    base = str(data.get("base_model_name_or_path") or "")
+    low = base.lower()
+    if _path_hints_sd15(base) or "stable-diffusion-v1-5" in low or "sd-v1-5" in low:
+        return "sd15"
+    if _path_hints_sdxl(base) or "sdxl" in low:
+        return "sdxl"
+    return None
+
+
+def lora_sdxl_incompatibility(path: str | Path | None) -> str | None:
+    """Return a reason if the LoRA is not SDXL-compatible, else None."""
+    if not path:
+        return None
+    lora_path = Path(path)
+    if not lora_path.is_file():
+        return f"LoRA file missing: {lora_path}"
+    try:
+        header = read_safetensors_header(lora_path)
+    except Exception as e:
+        if _path_hints_sd15(str(lora_path)):
+            return f"incompatible SD1.5 LoRA ({lora_path.name}): unreadable header ({e})"
+        return f"could not confirm SDXL LoRA ({lora_path.name}): {e}"
+
+    items = _lora_tensor_items(header)
+    names = [name for name, _shape in items]
+    cross_dims = _cross_attn_dims(items)
+    sdxl = 2048 in cross_dims or _has_sdxl_text_encoder_keys(names)
+    sd15 = (768 in cross_dims and 2048 not in cross_dims) or (
+        _has_sd15_text_encoder_keys(names) and not sdxl
+    )
+    cfg_hint = _adapter_config_hint(lora_path)
+    if sdxl:
+        return None
+    if sd15 or cfg_hint == "sd15" or _path_hints_sd15(str(lora_path)):
+        detail = []
+        if 768 in cross_dims:
+            detail.append("cross-attn dim 768")
+        if cfg_hint == "sd15":
+            detail.append("adapter_config base is SD1.5")
+        if _path_hints_sd15(str(lora_path)):
+            detail.append("path hint sd15")
+        why = ", ".join(detail) or "SD1.5 markers"
+        return f"incompatible SD1.5 LoRA ({why})"
+    if cfg_hint == "sdxl" or _path_hints_sdxl(str(lora_path)):
+        return None
+    return f"could not confirm SDXL-compatible LoRA ({lora_path.name})"
+
+
 def resolve_image_selection(manifest: dict | None = None) -> dict:
     man = dict(manifest if manifest is not None else read_active_image_manifest())
     custom = (os.getenv("SD_CUSTOM_MODEL_PATH") or man.get("custom_model_path") or "").strip() or None
@@ -435,7 +591,27 @@ def _load_custom_checkpoint(path: str):
         return StableDiffusionXLPipeline.from_single_file(str(p), **alt)
 
 
+def _lora_apply_mismatch(target_pipe) -> str | None:
+    """Detect a silent no-op LoRA load when the runtime exposes adapter state."""
+    adapters = None
+    if hasattr(target_pipe, "get_list_adapters"):
+        try:
+            adapters = target_pipe.get_list_adapters()
+        except Exception:
+            adapters = None
+    if isinstance(adapters, dict):
+        loaded = [name for names in adapters.values() for name in (names or [])]
+        if not loaded:
+            return "LoRA applied with no matching SDXL adapter keys"
+    elif isinstance(adapters, (list, tuple)) and len(adapters) == 0:
+        return "LoRA applied with no matching SDXL adapter keys"
+    return None
+
+
 def _apply_lora(target_pipe, lora_path: str, scale: float):
+    reason = lora_sdxl_incompatibility(lora_path)
+    if reason:
+        raise RuntimeError(reason)
     path = Path(lora_path)
     weight = path.name if path.is_file() else None
     folder = str(path.parent if path.is_file() else path)
@@ -446,6 +622,9 @@ def _apply_lora(target_pipe, lora_path: str, scale: float):
             target_pipe.load_lora_weights(folder)
     except TypeError:
         target_pipe.load_lora_weights(str(path))
+    mismatch = _lora_apply_mismatch(target_pipe)
+    if mismatch:
+        raise RuntimeError(mismatch)
     if hasattr(target_pipe, "fuse_lora"):
         try:
             target_pipe.fuse_lora(lora_scale=scale)
@@ -494,7 +673,7 @@ def load_runtime(selection: dict | None = None) -> dict:
     if not _RUNTIME_OK:
         raise RuntimeError("SDXL runtime (torch/diffusers) is not available")
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    sel = selection or resolve_image_selection()
+    sel = dict(selection or resolve_image_selection())
     _ACTIVE.update(sel)
     _ACTIVE["load_error"] = None
     _ACTIVE["model"] = MODEL_ID
@@ -503,6 +682,17 @@ def load_runtime(selection: dict | None = None) -> dict:
     custom = sel.get("custom_model")
     lora = sel.get("active_lora")
     scale = float(sel.get("lora_scale") or DEFAULT_LORA_SCALE)
+    if lora:
+        incompat = lora_sdxl_incompatibility(lora)
+        if incompat:
+            print(
+                f"[sd_node] ignoring incompatible LoRA {lora}: {incompat}",
+                flush=True,
+            )
+            _ACTIVE["load_error"] = incompat
+            _ACTIVE["active_lora"] = None
+            sel["active_lora"] = None
+            lora = None
     loaded = None
     used_custom = False
     used_lora = False
