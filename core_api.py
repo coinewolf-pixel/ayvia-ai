@@ -1,5 +1,7 @@
 from __future__ import annotations
 """HTTP API: чаты, память, фоновые задачи, именованные фото-модели. Всё по user_id токена."""
+import json
+
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
@@ -149,6 +151,7 @@ def health():
         sd = {"ok": r.status_code < 400, "body": (r.text or "")[:80]}
     except Exception as e:
         sd = {"ok": False, "error": str(e)[:120]}
+    models: list[str] = []
     try:
         import os
         import httpx
@@ -157,15 +160,61 @@ def health():
             ollama_url = ollama_url[: -len("/v1")]
         r = httpx.get(f"{ollama_url}/api/tags", timeout=2)
         ollama = {"ok": r.status_code < 400}
+        if r.status_code < 400:
+            payload = {}
+            try:
+                payload = r.json() if getattr(r, "content", True) else {}
+            except Exception:
+                try:
+                    payload = json.loads(getattr(r, "text", "") or "{}")
+                except Exception:
+                    payload = {}
+            for item in (payload or {}).get("models") or []:
+                name = str((item or {}).get("name") or "").strip()
+                if name:
+                    models.append(name)
+            ollama["models"] = models
+            ollama["model"] = (os.getenv("OLLAMA_MODEL") or os.getenv("AYVIA_MODEL") or "").strip()
     except Exception as e:
         ollama = {"ok": False, "error": str(e)[:120]}
+    search = {"ok": False}
+    try:
+        from websearch import search_available
+        search = search_available()
+    except Exception as e:
+        search = {"ok": False, "error": str(e)[:120]}
     return {
         "ok": True,
         "service": "ayvia-ai",
         "chat_ok": bool(ollama.get("ok")),
         "ollama": ollama,
         "sd_node": sd,
+        "search": search,
+        "models": models,
     }
+
+
+@router.get("/ollama/models")
+def list_ollama_models(user: dict = Depends(current_user)):
+    import os
+    import httpx
+
+    ollama_url = (os.getenv("OLLAMA_URL") or os.getenv("AYVIA_BASE_URL") or "http://127.0.0.1:11434").rstrip("/")
+    if ollama_url.endswith("/v1"):
+        ollama_url = ollama_url[: -len("/v1")]
+    try:
+        r = httpx.get(f"{ollama_url}/api/tags", timeout=4)
+        r.raise_for_status()
+        payload = r.json() if r.content else {}
+    except Exception as e:
+        raise HTTPException(502, f"не удалось получить список моделей Ollama: {e}")
+    names = []
+    for item in payload.get("models") or []:
+        name = str((item or {}).get("name") or "").strip()
+        if name:
+            names.append(name)
+    active = (os.getenv("OLLAMA_MODEL") or os.getenv("AYVIA_MODEL") or "").strip()
+    return {"models": names, "active": active}
 
 
 @router.post("/chats")

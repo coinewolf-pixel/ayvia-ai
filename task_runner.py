@@ -18,7 +18,7 @@ _wake = threading.Event()
 _thread: threading.Thread | None = None
 _executors: dict[str, Callable[[dict], dict]] = {}
 
-VALID_KINDS = ("image", "edit", "image_edit", "search", "slides", "research", "chat", "learn")
+VALID_KINDS = ("image", "edit", "image_edit", "search", "slides", "research", "chat", "learn", "code")
 IMAGE_KINDS = ("image", "edit", "image_edit")
 
 
@@ -71,11 +71,6 @@ def _default_executors() -> None:
             photo_model_id=p.get("photo_model_id"),
         )
 
-    def run_search(task: dict) -> dict:
-        from websearch import answer_web
-        p = store.loads(task["payload_json"], {}) or {}
-        return answer_web(p.get("query") or p.get("prompt") or "", user_id=task.get("account_id"))
-
     def run_slides(task: dict) -> dict:
         from media import make_slides
         p = store.loads(task["payload_json"], {}) or {}
@@ -105,6 +100,30 @@ def _default_executors() -> None:
         answer = chat(packed)
         return {"type": "chat", "answer": answer}
 
+    def run_code(task: dict) -> dict:
+        from coder import build_zip
+        import chat_persist as cp
+        p = store.loads(task["payload_json"], {}) or {}
+        prompt = p.get("prompt") or p.get("task") or ""
+        context = p.get("context") or []
+        sid = (task.get("session_id") or "").strip()
+        if sid:
+            stored = cp.as_llm_messages(sid, limit=0)
+            if stored:
+                context = stored
+        out = build_zip(prompt, context=context)
+        out["type"] = "code"
+        return out
+
+    def run_search(task: dict) -> dict:
+        from websearch import answer_web
+        p = store.loads(task["payload_json"], {}) or {}
+        q = p.get("query") or p.get("prompt") or ""
+        out = answer_web(q, user_id=task.get("account_id"))
+        if not (out.get("sources") or []):
+            raise RuntimeError(out.get("answer") or "поиск не вернул источники")
+        return out
+
     register("image", run_image)
     register("edit", run_edit)
     register("image_edit", run_edit)
@@ -113,6 +132,7 @@ def _default_executors() -> None:
     register("research", run_research)
     register("learn", run_learn)
     register("chat", run_chat)
+    register("code", run_code)
 
 
 def enqueue(
@@ -183,13 +203,31 @@ def list_tasks(account_id: str, limit: int = 40, bot_id: str | None = None) -> l
             "SELECT * FROM tasks WHERE account_id=? ORDER BY created_at DESC LIMIT ?",
             (acc, limit),
         )
-    return [_public(r) for r in rows]
+    return [_public(r, compact=True) for r in rows]
 
 
-def _public(row: dict) -> dict:
+_HEAVY_RESULT_KEYS = ("image_b64", "html_b64", "zip_b64", "reference_b64")
+
+
+def _compact_result(result: dict | None) -> dict | None:
+    if not isinstance(result, dict):
+        return result
+    out = {k: v for k, v in result.items() if k not in _HEAVY_RESULT_KEYS}
+    media_id = str(out.get("media_id") or "").strip()
+    if media_id:
+        out["media_url"] = f"/media/{media_id}"
+        out["image"] = True
+    return out
+
+
+def _public(row: dict, compact: bool = False) -> dict:
     result = store.loads(row.get("result_json"), None)
     payload = store.loads(row.get("payload_json"), {}) or {}
-    # не отдаём огромные base64 в списке без нужды — но результат задачи нужен UI
+    if compact:
+        result = _compact_result(result if isinstance(result, dict) else None)
+    elif isinstance(result, dict) and result.get("media_id"):
+        result = dict(result)
+        result["media_url"] = f"/media/{result['media_id']}"
     return {
         "id": row["id"],
         "account_id": row["account_id"],
@@ -298,12 +336,25 @@ def _land_result(task: dict, result: dict) -> None:
                 print(f"[tasks] media save: {me}")
     elif kind in ("search", "research"):
         summary = str(result.get("answer") or "")[:4000]
+        extra["sources"] = result.get("sources") or []
     elif kind == "slides":
         summary = f"Презентация: {result.get('title') or prompt} ({result.get('count') or 0} слайдов)"
         extra["html_b64"] = result.get("html_b64")
         extra["file_name"] = result.get("file_name")
     elif kind == "learn":
         summary = str(result.get("report") or result.get("answer") or "Тема изучена.")[:4000]
+    elif kind == "code":
+        files = result.get("files") or []
+        note = str(result.get("note") or "Готовый проект.")
+        listing = "\n".join(f"- {name}" for name in files[:20])
+        summary = (note + ("\n\nФайлы:\n" + listing if listing else "")).strip()[:8000]
+        extra["code"] = True
+        extra["files"] = files
+        extra["zip_name"] = result.get("zip_name")
+        extra["preview_url"] = result.get("preview_url")
+        extra["project"] = result.get("project")
+        if result.get("text"):
+            summary = str(result.get("text"))[:8000]
     else:
         summary = str(result.get("answer") or result)[:4000]
 
@@ -317,7 +368,6 @@ def _land_result(task: dict, result: dict) -> None:
             if not already:
                 cp.append_message(sid, "user", prompt)
         cp.append_message(sid, "assistant", summary, extra=extra)
-        cp.remember(acc, f"task_{kind}", clip(summary, 400), bot_id=bot_id)
         store.execute("UPDATE tasks SET session_id=? WHERE id=?", (sid, task["id"]))
     except Exception as e:
         print(f"[tasks] land result failed: {e}")

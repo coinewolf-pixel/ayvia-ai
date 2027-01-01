@@ -4,7 +4,7 @@ import re
 
 _PHOTO_WORD = re.compile(
     r"("
-    r"\b(foto|fota|fotk\w*|photo|photos|picture|pictures|pic|pics|"
+    r"\b(foto|fota|ftoto|ftotk\w*|fotk\w*|photo|photos|picture|pictures|pic|pics|"
     r"selfie|selfies|selfi|portret\w*|portrait|portraits|avatar|avatars|"
     r"kartink\w*|izobrajen\w*|izobrazhen\w*)\b|"
     r"фото|фотк|снимок|снимк|селфи|картинк|портрет|аватар|изображен"
@@ -12,19 +12,22 @@ _PHOTO_WORD = re.compile(
     re.I,
 )
 _SEND_OR_MAKE = re.compile(
-    r"(atprav|otprav|otprvl|отправ|prishl|пришл|skin(i|ь)?|скинь|скин|"
+    r"(atpr?v\w*|atprav|otprav|otprvl|отправ|prishl|пришл|skin(i|ь)?|скинь|скин|"
     r"skidivay|skidyvay|skidyvai|скидывай|"
     r"pokaji|pokazhi|pokaz|покаж|дай\b|\bday\b|"
     r"sdelay|sdelai|сделай|сделать|narisuy|нарисуй|generi|сгенер|"
     r"sbros|кинь|kinь|\bkin\b|"
+    r"moje[sh]*|mozhesh|можешь|"
     r"\b(send|show|generate|draw|paint|render)\b)",
     re.I,
 )
 _ASK_PHOTO = re.compile(
     r"(est\s+u\s+teb[ya]|есть\s+у\s+теб|"
     r"tvoyo\s+foto|tvoe\s+foto|тво[её]\s+фото|сво[её]\s+фото|svoe\s+foto|svoyo\s+foto|"
-    r"(tvai|tvoi|твои).{0,48}(fotk|foto|фот)|svoyu\s+fotk|свою\s+фотк|"
+    r"(tvai|tvoi|tvo[ie]|твои).{0,48}(fotk|foto|ftoto|фот)|svoyu\s+fotk|свою\s+фотк|"
     r"moe\s+foto|мо[её]\s+фото|foto\s+atprav|foto\s+otprav|"
+    r"(gol(e|ie|ye|aya|iy|ye|ые|ая|ый)).{0,24}(fotk|foto|ftoto|фот)|"
+    r"(fotk|foto|ftoto|фот).{0,24}(gol(e|ie|ye|aya|iy|ые|ая|ый))|"
     r"your\s+photos?)",
     re.I,
 )

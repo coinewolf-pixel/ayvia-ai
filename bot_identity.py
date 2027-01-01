@@ -27,12 +27,14 @@ _SELF_PHOTO = re.compile(
     r"("
     r"себя|сво[еёю]\s+фот|свое\s+фото|свою\s+фотк|svoe\s+foto|svoyo\s+foto|svoye\s+foto|"
     r"svoyu\s+fotk|tvoyo\s+foto|tvoe\s+foto|тво[её]\s+фото|твое\s+фото|"
-    r"(tvai|tvoi|твои).{0,48}(fotk|foto|фот|селфи|selfi|selfie)|"
-    r"(fotk|foto|фот|селфи|selfi).{0,24}(tvai|tvoi|твои)|"
+    r"(tvai|tvoi|tvo[ie]|твои).{0,48}(fotk|foto|ftoto|фот|селфи|selfi|selfie)|"
+    r"(fotk|foto|ftoto|фот|селфи|selfi).{0,24}(tvai|tvoi|твои)|"
     r"покажи\s+себя|pokaji\s+sebya|pokazhi\s+sebya|pokaji\s+sebia|"
     r"селфи|selfie|selfi|"
     r"est\s+u\s+teb|есть\s+у\s+теб|"
-    r"foto\s+atprav|foto\s+otprav|отправь\s+сво"
+    r"foto\s+atprav|foto\s+otprav|ftoto|отправь\s+сво|"
+    r"(gol(e|ie|ye|aya|iy)|гол(ые|ая|ый|ую)).{0,32}(fotk|foto|ftoto|фот)|"
+    r"(fotk|foto|ftoto|фот).{0,32}(gol(e|ie|ye|aya|iy)|гол(ые|ая|ый|ую))"
     r")",
     re.I,
 )
@@ -48,13 +50,34 @@ _OBJECT_PHOTO = re.compile(
 )
 _PHOTO_FILLER = re.compile(
     r"\b("
-    r"est|u|tebya|tebia|tebja|foto|fota|fotki|fotku|fotka|fotok|photo|photos|picture|pic|"
-    r"atpravlya|atprav|otprav|otpravlay|otprvlay|otpravlai|"
+    r"est|u|tebya|tebia|tebja|foto|fota|ftoto|fotki|fotku|fotka|fotok|photo|photos|picture|pic|"
+    r"atpravlya|atprav|atpravit|atprvit|otprav|otpravit|otpravlay|otprvlay|otpravlai|"
     r"otpravlya|prishli|prishl|skini|skin|skidivay|skidyvay|pokaji|pokazhi|pokaz|day|sdelay|sdelai|"
     r"narisuy|selfie|selfi|sebya|sebia|svoe|svoyo|svoye|svoyu|tvoyo|tvoe|tvai|tvoi|"
+    r"privet|hello|hi|moje|mojesh|mozhesh|pozhaluysta|"
     r"есть|тебя|фото|фотку|фотки|фотка|отправь|отправьте|пришли|скинь|скидывай|покажи|дай|"
-    r"сделай|нарисуй|селфи|себя|своё|свое|свою|твоё|твое|твои|пожалуйста|please"
+    r"сделай|нарисуй|селфи|себя|своё|свое|свою|твоё|твое|твои|пожалуйста|please|привет|можешь"
     r")\b",
+    re.I,
+)
+_NUDE = re.compile(
+    r"\b(gol(e|ie|ye|iye|aya|iy|yi|uyu)|nude|naked|nsfw|"
+    r"гол(ые|ая|ый|ую|ым)|обнаж\w*|раздет\w*|без\s+одежды)\b",
+    re.I,
+)
+_BED = re.compile(
+    r"("
+    r"на\s+кроват|в\s+кроват|в\s+спальн|"
+    r"\b(na|n)\s*(krovat|kravat|akravt)\w*|"
+    r"\bakravte\b|\bkrovati\b|\bkravati\b|\bbedroom\b|\bon\s+a\s+bed\b"
+    r")",
+    re.I,
+)
+_SCENE_CHANGE = re.compile(
+    r"("
+    r"nude|naked|bed|bedroom|beach|пляж|dress|плать|suit|костюм|"
+    r"full[- ]body|в полный рост|pose|поз"
+    r")",
     re.I,
 )
 _FEMALE_HINT = re.compile(
@@ -90,10 +113,10 @@ def pronouns_for(gender: str) -> str:
 def subject_en(gender: str) -> str:
     g = normalize_gender(gender)
     if g == "male":
-        return "young man"
+        return "adult man"
     if g == "neutral":
-        return "young person"
-    return "young woman"
+        return "adult person"
+    return "adult woman"
 
 
 def appearance_of(meta: dict | None) -> str:
@@ -150,6 +173,25 @@ def classify_bot_photo_request(text: str, photo_model_id: str | None = None) -> 
     return "self"
 
 
+def requested_nude(text: str) -> bool:
+    return bool(_NUDE.search(text or ""))
+
+
+def requested_bed(text: str) -> bool:
+    raw = text or ""
+    if _BED.search(raw):
+        return True
+    return "bed" in translate_photo_text(raw).lower()
+
+
+def wants_scene_change(text: str) -> bool:
+    raw = text or ""
+    if requested_nude(raw) or requested_bed(raw):
+        return True
+    blob = (raw + " " + translate_photo_text(raw)).lower()
+    return bool(_SCENE_CHANGE.search(blob))
+
+
 def scene_from_request(text: str) -> str:
     raw = (text or "").strip()
     if not raw:
@@ -158,9 +200,30 @@ def scene_from_request(text: str) -> str:
     cleaned = re.sub(r"\s+", " ", cleaned).strip(" .,!?:;")
     translated = translate_photo_text(cleaned) if cleaned else ""
     scene = (translated or cleaned).strip()
-    if not scene or scene.lower() in {"photo", "portrait"}:
+    scene = _PHOTO_FILLER.sub(" ", scene)
+    scene = re.sub(r"\b(privet|hello|photo|portrait)\b", " ", scene, flags=re.I)
+    scene = re.sub(r"\s+", " ", scene).strip(" .,!?:;")
+    bits = []
+    if requested_nude(raw) or "nude" in scene.lower():
+        bits.append("nude, unclothed, natural body")
+        scene = re.sub(r"\b(nude|naked|gole|golie|golye|golaya)\b", " ", scene, flags=re.I)
+        scene = re.sub(r"\s+", " ", scene).strip(" .,!?:;")
+    if requested_bed(raw) or "bed" in scene.lower() or "bedroom" in scene.lower():
+        bits.append("lying on a bed in a bedroom, rumpled sheets, bedroom interior")
+        scene = re.sub(
+            r"\b(lying on a bed in a bedroom|on a bed|bed|bedroom|krovati|akravte|n akravte)\b",
+            " ",
+            scene,
+            flags=re.I,
+        )
+        scene = re.sub(r"\s+", " ", scene).strip(" .,!?:;")
+    if scene and scene.lower() not in {"photo", "portrait", "nude", "n", "a"}:
+        bits.append(scene)
+    if requested_nude(raw) or requested_bed(raw):
+        bits.append("medium full body shot, body visible, not a face-only crop")
+    if not bits:
         return "natural candid selfie portrait"
-    return scene
+    return ", ".join(bits)
 
 
 def _dslr_tail() -> str:
@@ -192,18 +255,24 @@ def build_self_photo_prompt(meta: dict | None, user_text: str) -> str:
     appearance = appearance_of(meta)
     appearance_en = translate_photo_text(appearance) if appearance else ""
     scene = scene_from_request(user_text)
+    appearance_bits = []
+    for item in (appearance_en, appearance):
+        text = (item or "").strip()
+        if text and text.lower() not in {name.lower(), "s", "bot"} and text not in appearance_bits:
+            appearance_bits.append(text)
     bits = [
-        (user_text or "").strip(),
-        f"photorealistic photo of {name}",
-        f"{gender} appearance",
-        f"raw DSLR photograph of a {subject_en(gender)}",
-        appearance,
-        appearance_en,
+        f"photorealistic photo of the same {subject_en(gender)}",
+        name if len(name) > 1 else "",
+        *appearance_bits,
         scene,
         "same person, consistent face, consistent identity",
+        "medium full body shot, body visible, not a face-only crop" if (requested_nude(user_text) or requested_bed(user_text)) else "looking at the camera",
         _dslr_tail(),
     ]
-    return ". ".join(x for x in bits if x)
+    prompt = ". ".join(x for x in bits if x)
+    prompt = re.sub(r"\b(privet|atprav\w*|otprav\w*|tvai|tvoi|fotk\w*|ftoto|moje\w*)\b", " ", prompt, flags=re.I)
+    prompt = re.sub(r"(?:\b[a-z]\.\s*)+", " ", prompt, flags=re.I)
+    return re.sub(r"\s+", " ", prompt).strip(" .,")
 
 
 def identity_public_fields(meta: dict | None) -> dict:

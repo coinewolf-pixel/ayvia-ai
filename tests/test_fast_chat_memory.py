@@ -135,6 +135,11 @@ def test_health_reports_chat_and_sd_separately(iso_env, monkeypatch):
         def __init__(self, code, text=""):
             self.status_code = code
             self.text = text
+            self.content = text.encode("utf-8") if isinstance(text, str) else (text or b"")
+
+        def json(self):
+            import json as _json
+            return _json.loads(self.text or "{}")
 
     def fake_get(url, timeout=None):
         if "11434" in str(url) or str(url).endswith("/api/tags"):
@@ -191,4 +196,6 @@ def test_frontend_reconnect_and_compact_history_hooks():
     assert "visibilitychange" in js
     assert "/media/" in js
     assert "chat_ok" in js
-    assert "app.js?v=20270101-1" in html
+    assert "app.js?v=20270101-2" in html
+    assert "stopBtn" in js
+    assert "retryBtn" in js

@@ -35,6 +35,17 @@ _PHRASES: list[tuple[str, str]] = [
     ("на пляже", "on the beach"),
     ("na plyaje", "on the beach"),
     ("na plyazhe", "on the beach"),
+    ("на кровати", "lying on a bed in a bedroom"),
+    ("в кровати", "lying on a bed in a bedroom"),
+    ("в спальне", "in a bedroom"),
+    ("na krovati", "lying on a bed in a bedroom"),
+    ("na kravati", "lying on a bed in a bedroom"),
+    ("na krovate", "lying on a bed in a bedroom"),
+    ("n akravte", "lying on a bed in a bedroom"),
+    ("n krovati", "lying on a bed in a bedroom"),
+    ("na kravate", "lying on a bed in a bedroom"),
+    ("v spalnye", "in a bedroom"),
+    ("v spalne", "in a bedroom"),
     ("в красном платье", "wearing a red dress"),
     ("v krasnom platye", "wearing a red dress"),
     ("v krasnom plate", "wearing a red dress"),
@@ -48,12 +59,12 @@ _PHRASES: list[tuple[str, str]] = [
 ]
 
 _WORDS: list[tuple[str, str]] = [
-    ("девушку", "young woman"),
-    ("девушка", "young woman"),
-    ("девушки", "young woman"),
-    ("devushku", "young woman"),
-    ("devushka", "young woman"),
-    ("devushki", "young woman"),
+    ("девушку", "adult woman"),
+    ("девушка", "adult woman"),
+    ("девушки", "adult woman"),
+    ("devushku", "adult woman"),
+    ("devushka", "adult woman"),
+    ("devushki", "adult woman"),
     ("мужчину", "man"),
     ("мужчина", "man"),
     ("muzhchina", "man"),
@@ -141,11 +152,55 @@ _WORDS: list[tuple[str, str]] = [
     ("красном", "red"),
     ("красная", "red"),
     ("krasnom", "red"),
+    ("голые", "nude"),
+    ("голая", "nude"),
+    ("голый", "nude"),
+    ("голую", "nude"),
+    ("обнаженная", "nude"),
+    ("обнажённая", "nude"),
+    ("обнаженный", "nude"),
+    ("gole", "nude"),
+    ("golie", "nude"),
+    ("golye", "nude"),
+    ("goliye", "nude"),
+    ("golaya", "nude"),
+    ("goliy", "nude"),
+    ("golyi", "nude"),
+    ("goluyu", "nude"),
+    ("обнаж", "nude"),
+    ("ftoto", "photo"),
+    ("fotki", "photo"),
+    ("fotku", "photo"),
+    ("fotka", "photo"),
+    ("кровати", "bed"),
+    ("кровать", "bed"),
+    ("кровате", "bed"),
+    ("krovati", "bed"),
+    ("kravati", "bed"),
+    ("akravte", "bed"),
+    ("kravte", "bed"),
+    ("спальне", "bedroom"),
+    ("спальня", "bedroom"),
 ]
 
 _KEEP_HINTS = (
     "glasses", "eyeglasses", "sunglasses", "hat", "suit", "dress", "background",
     "smile", "hair", "red", "blue", "black", "white", "glamorous", "seductive",
+    "nude", "bed", "bedroom",
+)
+
+_FILLER = re.compile(
+    r"\b("
+    r"privet|привет|hello|hi|"
+    r"moje|mojesh|mozhesh|mozhesh|можешь|можно|"
+    r"atprvit|atpravit|atprav|otpravit|otprav|отправь|отправить|"
+    r"prishli|пришли|skin|скинь|pokaji|pokazhi|покажи|"
+    r"pozhaluysta|пожалуйста|please|"
+    r"tvai|tvoi|tvoe|tvoyo|твои|твое|твоё|svoi|svoye|свои|"
+    r"foto|fota|ftoto|fotki|fotku|fotka|photo|photos|"
+    r"фото|фотки|фотку"
+    r")\b",
+    re.I,
 )
 
 
@@ -154,6 +209,26 @@ def _norm(text: str) -> str:
     t = t.replace("'", "").replace("`", "")
     t = re.sub(r"[^\w\sа-яa-z0-9+-]+", " ", t, flags=re.I)
     return re.sub(r"\s+", " ", t).strip()
+
+
+def looks_like_translit_request(text: str) -> bool:
+    t = _norm(text)
+    if not t:
+        return False
+    if re.search(r"[а-я]", t):
+        return True
+    return bool(
+        re.search(
+            r"\b(privet|foto|ftoto|fotk\w*|atpr\w*|otprav\w*|moje\w*|mozhesh|"
+            r"tvai|tvoi|gol(e|ie|ye|aya)|sdelay|sdelai|prishli|pokaji)\b",
+            t,
+        )
+    )
+
+
+def strip_photo_filler(text: str) -> str:
+    cleaned = _FILLER.sub(" ", _norm(text))
+    return re.sub(r"\s+", " ", cleaned).strip(" .,!?:;")
 
 
 def translate_photo_text(text: str) -> str:
@@ -218,4 +293,12 @@ def build_edit_prompt(instruction: str) -> str:
 
 
 def build_generate_prompt(prompt: str) -> str:
-    return translate_photo_text(prompt) or (prompt or "").strip()
+    raw = (prompt or "").strip()
+    translated = translate_photo_text(raw) or raw
+    if looks_like_translit_request(raw):
+        cleaned = strip_photo_filler(translated)
+        if cleaned:
+            translated = cleaned
+        translated = re.sub(r"(?:\b[a-z]\.\s*){1,}", " ", translated, flags=re.I)
+        translated = re.sub(r"\s+", " ", translated).strip(" .,")
+    return translated or raw

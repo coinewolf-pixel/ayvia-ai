@@ -11,9 +11,13 @@ import core_store as store
 from context_pack import content_to_text, format_memory, overflow_summary, pack_messages, pack_with_overflow
 
 _NAME_RE = re.compile(
-    r"(?:меня зовут|my name is|i am|i'm|im)\s+([A-Za-zА-Яа-яЁё]{2,40})",
+    r"(?:меня зовут|my name is|\bi am\b|\bi'm\b)\s+([A-Za-zА-Яа-яЁё]{2,40})",
     re.I,
 )
+_NAME_STOP = {
+    "body", "photo", "image", "here", "ready", "fine", "good", "ok", "okay",
+    "a", "the", "not", "just", "still", "from", "with",
+}
 _REMEMBER_RE = re.compile(
     r"(?:запомни|remember(?:\s+that)?|запиши)\s*[:\-]?\s*(.+)$",
     re.I | re.S,
@@ -236,10 +240,14 @@ def extract_facts(text: str) -> list[tuple[str, str]]:
     found: list[tuple[str, str]] = []
     m = _NAME_RE.search(t)
     if m:
-        found.append(("user_name", m.group(1)))
+        name = m.group(1).strip()
+        if name.lower() not in _NAME_STOP and not name.isdigit():
+            found.append(("user_name", name))
     m = _REMEMBER_RE.search(t)
     if m:
-        found.append(("note", m.group(1).strip()[:500]))
+        note = m.group(1).strip()[:500]
+        if note and "не удалось" not in note.lower():
+            found.append(("note", note))
     m = _LIKE_RE.search(t)
     if m:
         found.append(("likes", m.group(1).strip()[:200]))
@@ -247,7 +255,23 @@ def extract_facts(text: str) -> list[tuple[str, str]]:
 
 
 def absorb_user_text(account_id: str, text: str, bot_id: str | None = None) -> None:
-    for k, v in extract_facts(text):
+    raw = (text or "").strip()
+    if not raw:
+        return
+    low = raw.lower()
+    if low.startswith("[фото") or low.startswith("[изображен"):
+        return
+    if "не удалось получить результаты поиска" in low:
+        return
+    try:
+        from intent import wants_photo_request, wants_web_search
+        photo_or_search = wants_photo_request(raw) or wants_web_search(raw)
+    except Exception:
+        photo_or_search = False
+    facts = extract_facts(raw)
+    if photo_or_search:
+        facts = [(k, v) for k, v in facts if k == "note" and _REMEMBER_RE.search(raw)]
+    for k, v in facts:
         remember(account_id, k, v, bot_id=bot_id)
 
 

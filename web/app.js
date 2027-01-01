@@ -33,6 +33,11 @@
   let taskViewerSessionId = "";
   let healthTimer = null;
   let lastPrompt = "";
+  let currentChatModel = "";
+  let ollamaModels = [];
+  let sendAbort = null;
+  let sendSeq = 0;
+  let lastFailedText = "";
   let editMode = false;
   let audioEl = null;
   let currentVoice = "irina";
@@ -69,7 +74,7 @@
       if (typeof data.error === "string" && data.error.trim()) return data.error;
     }
     if (r && r.status === 413) {
-      return "фото слишком большое для сервера. Пришлите JPEG или PNG поменьше.";
+      return "фото слишком большое для сервера. Пришли JPEG или PNG поменьше.";
     }
     if (r && r.status === 401) return "нужна авторизация";
     if (r && r.status) return (fallback || "ошибка запроса") + " (HTTP " + r.status + ")";
@@ -152,7 +157,34 @@
     if (!r.ok) return null;
     const url = URL.createObjectURL(await r.blob());
     blobCache.set(path, url);
+    if (blobCache.size > 48) {
+      const first = blobCache.keys().next().value;
+      if (first && first !== path) {
+        URL.revokeObjectURL(blobCache.get(first));
+        blobCache.delete(first);
+      }
+    }
     return url;
+  }
+  async function resolveMediaSrc(extra, fallbackB64, mime) {
+    const mediaId = extra && extra.media_id;
+    if (mediaId) {
+      const url = await blobUrl("/media/" + mediaId);
+      if (url) return url;
+    }
+    if (extra && extra.media_url) {
+      const url = await blobUrl(extra.media_url);
+      if (url) return url;
+    }
+    if (fallbackB64) return "data:" + (mime || "image/png") + ";base64," + fallbackB64;
+    return null;
+  }
+  function clipTitle(text) {
+    const t = String(text || "Чат").trim();
+    if (t.length <= 42) return t;
+    const cut = t.slice(0, 42);
+    const sp = cut.lastIndexOf(" ");
+    return (sp >= 18 ? cut.slice(0, sp) : cut).trim() + "…";
   }
   function fmtTime(ts) {
     if (!ts) return "";
@@ -203,7 +235,7 @@
       $("userAva").textContent = (name[0] || "A").toUpperCase();
       showGate(false);
       if (window.ayviaResetScreen) window.ayviaResetScreen();
-      await Promise.all([refreshHist(), loadBots(), loadModels(), loadTasks(), loadCredits(), loadMemory(), checkHealth(), loadVoice()]);
+      await Promise.all([refreshHist(), loadBots(), loadModels(), loadOllamaModels(), loadTasks(), loadCredits(), loadMemory(), checkHealth(), loadVoice()]);
       startTaskPoll();
       startHealthPoll();
     } catch (e) {
@@ -246,18 +278,29 @@
     try {
       const { r, data } = await api("/health");
       const sd = (data && data.sd_node) || {};
+      const search = (data && data.search) || {};
       const compact = window.matchMedia("(max-width:860px)").matches;
-      const chatOk = data && data.ok && data.chat_ok !== false;
-      if (r.ok && chatOk) {
+      const chatOk = !!(data && data.ok && data.chat_ok !== false);
+      const sdOk = !!sd.ok;
+      const searchOk = !!search.ok;
+      const bits = [
+        chatOk ? "чат" : "чат офлайн",
+        sdOk ? "фото" : "фото офлайн",
+        searchOk ? "поиск" : "поиск офлайн",
+      ];
+      badge.title = bits.join(" · ")
+        + (chatOk ? "" : (" · " + ((data.ollama && data.ollama.error) || "Ollama не отвечает")))
+        + (sdOk ? "" : (" · " + (sd.error || "sd-node офлайн")))
+        + (searchOk ? "" : (" · " + (search.error || "поиск недоступен")));
+      if (r.ok && chatOk && sdOk && searchOk) {
         badge.className = "health ok";
-        text.textContent = compact ? "онлайн" : (sd.ok ? "онлайн" : "чат онлайн");
-        badge.title = sd.ok
-          ? (sd.body || "чат и sd-node работают")
-          : ((sd.error || "sd-node офлайн") + " · чат доступен");
+        text.textContent = compact ? "онлайн" : "чат · фото · поиск";
+      } else if (r.ok && chatOk) {
+        badge.className = "health bad";
+        text.textContent = compact ? "частично" : bits.join(" · ");
       } else if (r.ok && data && data.ok) {
         badge.className = "health bad";
-        text.textContent = compact ? "чат офлайн" : "Ollama офлайн";
-        badge.title = (data.ollama && data.ollama.error) || "модель чата не отвечает";
+        text.textContent = compact ? "чат офлайн" : bits.join(" · ");
       } else {
         badge.className = "health bad";
         text.textContent = compact ? "офлайн" : "сервер офлайн";
@@ -353,6 +396,8 @@
     const img = document.createElement("img");
     img.src = src;
     img.alt = "сгенерированное фото";
+    img.loading = "lazy";
+    img.decoding = "async";
     wrap.appendChild(img);
     const ph = document.createElement("div");
     ph.className = "ph";
@@ -377,6 +422,60 @@
     return wrap;
   }
 
+  function highlightCode(src) {
+    return esc(src)
+      .replace(/(\/\/.*$|#.*$)/gm, '<span class="cm">$1</span>')
+      .replace(/(&quot;.*?&quot;|&#39;.*?&#39;)/g, '<span class="str">$1</span>')
+      .replace(/\b(function|return|const|let|var|if|else|for|while|class|import|from|def|async|await|try|catch)\b/g, '<span class="kw">$1</span>');
+  }
+  function downloadText(name, text) {
+    const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = name || "code.txt"; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+  }
+  function codeBlock(code, lang) {
+    const wrap = document.createElement("div");
+    wrap.className = "code-block";
+    const head = document.createElement("div");
+    head.className = "code-h";
+    head.appendChild(document.createTextNode(lang || "код"));
+    const acts = document.createElement("div");
+    const copy = document.createElement("button");
+    copy.type = "button"; copy.className = "linkish"; copy.textContent = "Копировать";
+    copy.onclick = async () => {
+      try { await navigator.clipboard.writeText(code); copy.textContent = "Скопировано"; }
+      catch (e) { toast("не удалось скопировать"); }
+    };
+    const dl = document.createElement("button");
+    dl.type = "button"; dl.className = "linkish"; dl.textContent = "Скачать";
+    dl.onclick = () => downloadText((lang || "code") + ".txt", code);
+    acts.appendChild(copy); acts.appendChild(dl);
+    head.appendChild(acts);
+    const pre = document.createElement("pre");
+    pre.innerHTML = highlightCode(code);
+    wrap.appendChild(head); wrap.appendChild(pre);
+    return wrap;
+  }
+  function renderRichText(el, text) {
+    const src = String(text || "");
+    const re = /```([\w+-]*)\n?([\s\S]*?)```/g;
+    let last = 0;
+    let m;
+    let found = false;
+    while ((m = re.exec(src))) {
+      found = true;
+      if (m.index > last) el.appendChild(document.createTextNode(src.slice(last, m.index)));
+      el.appendChild(codeBlock(m[2].replace(/\n$/, ""), m[1] || "код"));
+      last = m.index + m[0].length;
+    }
+    if (!found) {
+      el.appendChild(document.createTextNode(src));
+      return;
+    }
+    if (last < src.length) el.appendChild(document.createTextNode(src.slice(last)));
+  }
   function bubble(role, text, img, extra) {
     showChat();
     const m = document.createElement("div");
@@ -395,7 +494,7 @@
       bub.appendChild(im);
     }
     const shown = visibleCaption(text);
-    if (shown) bub.appendChild(document.createTextNode(shown));
+    if (shown) renderRichText(bub, shown);
     body.appendChild(bub);
     if (img && role !== "me") body.appendChild(photoCard(img, extra && extra.modelName));
     if (role !== "me") {
@@ -448,7 +547,7 @@
       const { r, data } = await api("/chats/" + encodeURIComponent(userId()) + q, { headers: authH() });
       if (!r.ok) { chats = loadCachedChats(); renderChats(); return; }
       chats = (data.sessions || []).map((s) => ({
-        id: s.id, title: s.title || "Чат", ts: (s.updated_at || 0) * 1000,
+        id: s.id, title: clipTitle(s.title || "Чат"), ts: (s.updated_at || 0) * 1000,
       }));
       cacheChats(chats);
       renderChats();
@@ -468,13 +567,12 @@
         const sess = data.session || {};
         if (sess.bot_id) currentBotId = sess.bot_id;
         const loaded = data.messages || [];
-        historyMsgs = loaded.map((m) => ({ role: m.role, content: m.content }));
+        historyMsgs = loaded.map((m) => ({ role: m.role, content: typeof m.content === "string" ? m.content : parts(m.content).text }));
         for (const m of loaded) {
           const p = parts(m.content);
           const extra = m.extra || {};
-          let img = p.img || null;
-          if (!img && extra.media_id) img = await blobUrl("/media/" + extra.media_id);
-          if (!img && extra.image_b64) img = "data:" + (extra.mime || "image/png") + ";base64," + extra.image_b64;
+          let img = p.img && !String(p.img).startsWith("data:") ? p.img : null;
+          if (!img) img = await resolveMediaSrc(extra, extra.media_id ? null : extra.image_b64, extra.mime);
           bubble(m.role === "user" ? "me" : "ai", visibleCaption(p.text || (typeof m.content === "string" ? m.content : "")), img, {
             modelName: extra.photo_model_name || currentModelName,
           });
@@ -609,6 +707,11 @@
   async function fetchT(url, opts, ms) {
     const ac = new AbortController();
     const id = setTimeout(() => ac.abort(), ms || 620000);
+    const upstream = opts && opts.signal;
+    if (upstream) {
+      if (upstream.aborted) ac.abort();
+      else upstream.addEventListener("abort", () => ac.abort(), { once: true });
+    }
     try { return await fetch(url, Object.assign({}, opts, { signal: ac.signal })); }
     finally { clearTimeout(id); }
   }
@@ -636,7 +739,12 @@
     return "Не удалось связаться с ИИ. Проверь адрес сервера.";
   }
   function payloadBase() {
-    return { session_id: chatId, chat_id: chatId, bot_id: currentBotId, photo_model_id: currentModelId, background: true };
+    return { session_id: chatId, chat_id: chatId, bot_id: currentBotId, photo_model_id: currentModelId, background: true, stream: true, model: currentChatModel || null };
+  }
+  function setSending(on) {
+    $("sendBtn").classList.toggle("hidden", !!on);
+    $("stopBtn").classList.toggle("hidden", !on);
+    $("retryBtn").classList.toggle("hidden", !lastFailedText);
   }
   function historyForApi() {
     const src = historyMsgs || [];
@@ -711,6 +819,7 @@
         const r = await fetchT(API + "/assistant", {
           method: "POST", headers: authH(),
           body: JSON.stringify(body),
+          signal: sendAbort ? sendAbort.signal : undefined,
         }, 180000);
         const ct = (r.headers.get("content-type") || "").toLowerCase();
         if (ct.includes("text/event-stream")) {
@@ -739,8 +848,8 @@
     try { await recoverSessionTasks(); } catch (e) {}
   }
 
-  function showImage(b, d, opts) {
-    const src = d.image_b64 ? ("data:" + (d.mime || "image/jpeg") + ";base64," + d.image_b64) : d.url;
+  async function showImage(b, d, opts) {
+    const src = await resolveMediaSrc(d, d.media_id ? null : d.image_b64, d.mime) || d.url;
     if (!src) {
       b.innerHTML = '<span class="err">Ошибка: sd-node не вернул изображение' + (d.error ? (" — " + esc(d.error)) : "") + "</span>";
       return;
@@ -840,6 +949,9 @@
     if (!text && !pendingImg) return;
     if (!token()) { showGate(true); return; }
     if (text) lastPrompt = text;
+    sendAbort = new AbortController();
+    const seq = ++sendSeq;
+    setSending(true);
     let img = pendingImg;
     if (img) {
       try { img = await compressDataUrl(img); }
@@ -854,7 +966,8 @@
     if (!img && !currentBotId) {
       const um = text.match(/(https?:\/\/[^\s]+|[a-zA-Zа-яёА-ЯЁ0-9-]+\.(?:am|com|net|org|ru|io|ai|co|me|dev|app|site|online|store|shop|info|biz)[^\s]*)/i);
       if (um && /(скрин|screenshot|scrin|открой|otkroy|изуч|izuch|посмотри сайт|zaydi|зайди)/i.test(text)) {
-        return browseSite(um[0], text);
+        try { return await browseSite(um[0], text); }
+        finally { sendAbort = null; setSending(false); }
       }
     }
     if (img && shouldEditPhoto(text)) {
@@ -872,7 +985,7 @@
           background: true,
         }, b, "image_edit");
         const res = done.result || {};
-        if (res.image_b64 || res.url) showImage(b, res);
+        if (res.image_b64 || res.media_id || res.media_url || res.url) await showImage(b, res);
         else b.innerHTML = '<span class="err">Ошибка: сервер не вернул изображение</span>';
         refreshHist();
       } catch (e) {
@@ -880,6 +993,8 @@
         loadTasks();
       }
       editMode = false;
+      sendAbort = null;
+      setSending(false);
       return;
     }
     if (img) {
@@ -912,6 +1027,8 @@
           ? "Фото обрабатывается дольше обычного. Попробуй ещё раз."
           : netErrText(e)) + "</span>";
       }
+      sendAbort = null;
+      setSending(false);
       return;
     }
 
@@ -926,8 +1043,7 @@
         historyMsgs.pop();
         const errText = "Ошибка: " + (d.detail || "сервер недоступен");
         b.innerHTML = '<span class="err">' + esc(errText) + "</span>";
-        await persistTurn("user", text);
-        await persistTurn("assistant", errText);
+        lastFailedText = text;
         refreshHist();
         return;
       }
@@ -938,8 +1054,10 @@
       }
       if (t === "chat") {
         const a = d.answer || "Пустой ответ.";
-        b.textContent = a;
+        b.innerHTML = "";
+        renderRichText(b, a);
         historyMsgs.push({ role: "assistant", content: a });
+        lastFailedText = "";
         refreshHist();
         if (d.voice_changed) toast(d.voice_label ? ("Голос: " + d.voice_label) : "Голос изменён");
         if (spoken) { speak(a); spoken = false; }
@@ -953,12 +1071,17 @@
           const done = await waitTask(taskId, b, kind);
           if (done.session_id) chatId = done.session_id;
           const res = done.result || {};
-          if (res.image_b64) showImage(b, res);
+          if (res.image_b64 || res.media_id || res.media_url) await showImage(b, res);
           else if (res.html_b64) showSlides(b, res);
           else if (res.sources) showSearch(b, res);
+          else if (res.zip_b64 || res.type === "code") {
+            showCode(b, res);
+            historyMsgs.push({ role: "assistant", content: (res.note || "Готовый проект.") + "\n" + ((res.files || []).join("\n")) });
+          }
           else {
             const a = res.answer || res.report || "Готово.";
-            b.textContent = a;
+            b.innerHTML = "";
+            renderRichText(b, a);
             historyMsgs.push({ role: "assistant", content: a });
           }
           if (res.avatar_assigned && (res.bot_id || currentBotId)) {
@@ -973,7 +1096,7 @@
       } else {
         historyMsgs.pop();
         if (t === "code") showCode(b, d);
-        else if (t === "image") showImage(b, d);
+        else if (t === "image") await showImage(b, d);
         else if (t === "search") showSearch(b, d);
         else if (t === "slides") showSlides(b, d);
         else b.textContent = d.answer || "Готово.";
@@ -982,22 +1105,39 @@
       historyMsgs.pop();
       const errText = netErrText(e);
       b.innerHTML = '<span class="err">' + errText + "</span>";
-      await persistTurn("user", text);
-      await persistTurn("assistant", errText);
+      lastFailedText = text;
     }
     refreshHist();
+    if (seq === sendSeq) {
+      sendAbort = null;
+      setSending(false);
+    }
   }
 
-  function micOn(on) { $("micBtn").classList.toggle("on", on); }
+  function micOn(on) {
+    $("micBtn").classList.toggle("on", on);
+    $("micBtn").classList.toggle("mic-on", on);
+    $("micBtn").title = on ? "Слушаю… нажми ещё раз, чтобы остановить" : "Голос";
+  }
   function startVoice() {
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SR) { toast("Голосовой ввод работает в браузере Chrome."); return; }
-    if (recog) { try { recog.stop(); } catch (e) {} return; }
-    recog = new SR(); recog.lang = "ru-RU"; recog.interimResults = false; micOn(true);
-    recog.onresult = (e) => { $("input").value = e.results[0][0].transcript; spoken = true; send(); };
-    recog.onerror = () => { micOn(false); recog = null; };
+    if (!SR) { toast("Голосовой ввод работает в Chrome. Разреши микрофон и попробуй ещё раз."); return; }
+    if (recog) { try { recog.stop(); } catch (e) {} micOn(false); recog = null; return; }
+    recog = new SR(); recog.lang = "ru-RU"; recog.interimResults = true; micOn(true);
+    toast("Говори, я слушаю");
+    recog.onresult = (e) => {
+      const said = e.results[0][0].transcript;
+      $("input").value = said;
+      grow($("input"));
+      if (e.results[0].isFinal) { spoken = true; send(); }
+    };
+    recog.onerror = (e) => {
+      micOn(false); recog = null;
+      toast((e && e.error === "not-allowed") ? "Нет доступа к микрофону" : "Голос не распознан, попробуй ещё раз");
+    };
     recog.onend = () => { micOn(false); recog = null; };
-    recog.start();
+    try { recog.start(); }
+    catch (e) { micOn(false); recog = null; toast("Не удалось включить голосовой ввод"); }
   }
   async function speak(t) {
     t = (t || "").trim(); if (!t) return;
@@ -1282,8 +1422,10 @@
     const side = $("modelSideList");
     const gal = $("modelGallery");
     const menu = $("modelMenu");
-    $("modelPillText").textContent = currentModelName || "Без модели";
-    menu.innerHTML = '<button type="button" data-pick-model="">Без модели</button>' +
+    $("modelPillText").textContent = currentChatModel || currentModelName || "Модель чата";
+    menu.innerHTML = '<button type="button" data-pick-chat="">Модель сервера</button>' +
+      ollamaModels.map((name) => '<button type="button" data-pick-chat="' + esc(name) + '"' + (name === currentChatModel ? ' class="on"' : "") + ">" + esc(name) + "</button>").join("") +
+      '<button type="button" data-pick-model="">Без фото-модели</button>' +
       models.map((m) => '<button type="button" data-pick-model="' + esc(m.id) + '"' + (m.id === currentModelId ? ' class="on"' : "") + ">" + esc(m.name) + "</button>").join("");
     if (!models.length) {
       side.innerHTML = '<div class="empty">Пока нет моделей</div>';
@@ -1311,6 +1453,16 @@
       );
     }
     gal.innerHTML = cards.join("");
+  }
+  async function loadOllamaModels() {
+    if (!token()) return;
+    try {
+      const { r, data } = await api("/ollama/models", { headers: authH() });
+      if (!r.ok) return;
+      ollamaModels = data.models || [];
+      if (currentChatModel && !ollamaModels.includes(currentChatModel)) currentChatModel = "";
+      await renderModels();
+    } catch (e) {}
   }
   async function loadModels() {
     if (!token()) return;
@@ -1457,7 +1609,7 @@
       return;
     }
     bubbleEl.removeAttribute("data-task-id");
-    if (res.image_b64) showImage(bubbleEl, res, opts);
+    if (res.image_b64 || res.media_id || res.media_url) showImage(bubbleEl, res, opts);
     else if (res.html_b64) showSlides(bubbleEl, res);
     else if (res.sources) showSearch(bubbleEl, res);
     else bubbleEl.textContent = res.answer || res.report || "Готово.";
@@ -1571,7 +1723,19 @@
     taskViewerSrc = "";
     taskViewerSessionId = t.session_id || "";
     const res = t.result || {};
-    if (res.image_b64) {
+    if (res.media_id || res.media_url) {
+      resolveMediaSrc(res, null, res.mime).then((src) => {
+        taskViewerSrc = src || "";
+        if (!src) return;
+        const img = document.createElement("img");
+        img.src = src;
+        img.alt = "сгенерированное фото";
+        img.loading = "lazy";
+        body.appendChild(img);
+        $("taskViewerDownload").classList.toggle("hidden", !taskViewerSrc);
+        $("taskViewerEdit").classList.toggle("hidden", !taskViewerSrc);
+      });
+    } else if (res.image_b64) {
       taskViewerSrc = "data:" + (res.mime || "image/png") + ";base64," + res.image_b64;
       const img = document.createElement("img");
       img.src = taskViewerSrc;
@@ -1628,7 +1792,7 @@
     $("loginBtn").onclick = doLogin;
     $("registerBtn").onclick = doRegister;
     $("logoutBtn").onclick = doLogout;
-    $("walletBtn").onclick = () => { location.href = "wallet.html"; };
+    $("walletBtn").onclick = () => { window.open("wallet.html", "_blank", "noopener"); };
     $("userMenuBtn").onclick = (e) => { e.stopPropagation(); $("userMenu").classList.toggle("on"); };
     $("newChatBtn").onclick = () => { selectMainChat(); };
     $("navChats").onclick = () => { selectMainChat(); };
@@ -1664,6 +1828,12 @@
     $("modelSaveBtn").onclick = saveModel;
     $("memSaveBtn").onclick = saveMemory;
     $("sendBtn").onclick = send;
+    $("stopBtn").onclick = () => { if (sendAbort) sendAbort.abort(); };
+    $("retryBtn").onclick = () => {
+      if (!lastFailedText) return;
+      $("input").value = lastFailedText;
+      send();
+    };
     $("attachBtn").onclick = () => $("file").click();
     $("file").onchange = pickImg;
     $("micBtn").onclick = startVoice;
@@ -1685,6 +1855,13 @@
     };
     document.querySelectorAll("[data-quick]").forEach((btn) => {
       btn.onclick = () => { $("input").value = btn.getAttribute("data-quick"); send(); };
+    });
+    document.querySelectorAll("[data-search-chip]").forEach((btn) => {
+      btn.onclick = () => {
+        $("input").value = "Найди в интернете: ";
+        $("input").focus();
+        grow($("input"));
+      };
     });
     $("chatList").onclick = (e) => {
       const del = e.target.closest("[data-del-chat]");
@@ -1715,6 +1892,13 @@
       if (card) selectModel(card.getAttribute("data-pick-model"));
     };
     $("modelMenu").onclick = (e) => {
+      const chatBtn = e.target.closest("[data-pick-chat]");
+      if (chatBtn) {
+        currentChatModel = chatBtn.getAttribute("data-pick-chat") || "";
+        $("modelMenu").classList.remove("on");
+        renderModels();
+        return;
+      }
       const btn = e.target.closest("[data-pick-model]");
       if (btn) selectModel(btn.getAttribute("data-pick-model"));
     };

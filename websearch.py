@@ -16,7 +16,7 @@ import urllib.parse
 import httpx
 
 from ai_backend import chat
-from reader import clean_html, fetch_text
+from reader import clean_html
 
 UA = {"User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                      "(KHTML, like Gecko) Chrome/120.0 Safari/537.36")}
@@ -164,24 +164,86 @@ def _browser_search(q: str) -> list[dict]:
         return []
 
 
+def _ddg_api(q: str) -> list[dict]:
+    r = httpx.get(
+        "https://api.duckduckgo.com/",
+        params={"q": q, "format": "json", "no_html": 1, "skip_disambig": 1},
+        headers=UA,
+        timeout=8,
+        follow_redirects=True,
+    )
+    r.raise_for_status()
+    data = r.json() if r.content else {}
+    out: list[dict] = []
+    abstract = (data.get("AbstractText") or "").strip()
+    abs_url = (data.get("AbstractURL") or "").strip()
+    heading = (data.get("Heading") or q).strip()
+    if abstract and abs_url.startswith("http"):
+        out.append({"title": heading or q, "url": abs_url, "snippet": abstract})
+    for item in data.get("RelatedTopics") or []:
+        if not isinstance(item, dict):
+            continue
+        url = str(item.get("FirstURL") or "")
+        text = str(item.get("Text") or "").strip()
+        if url.startswith("http") and text:
+            out.append({"title": text[:90], "url": url, "snippet": text})
+        if len(out) >= 6:
+            break
+    return out
+
+
+def _call_with_timeout(fn, query: str, timeout: float) -> list[dict]:
+    import concurrent.futures
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        fut = pool.submit(fn, query)
+        try:
+            return fut.result(timeout=timeout) or []
+        except Exception:
+            return []
+
+
 def search(query: str, k: int = 6) -> list[dict]:
-    # Brave (если есть ключ) — самый надёжный; затем бесплатные HTTP-источники
-    for fn in (_brave, _bing_httpx, _ddg_html, _ddg_lite, _wikipedia):
-        try:
-            res = fn(query)
-            if res:
-                return res[:k]
-        except Exception:
-            continue
-    # запас через настоящий браузер (медленнее; Google с сервера работает надёжно)
+    q = (query or "").strip()
+    if not q:
+        return []
+    # Сначала быстрые HTTP-источники с жёстким бюджетом, без зависания Playwright.
+    for fn, budget in (
+        (_brave, 8.0),
+        (_ddg_api, 8.0),
+        (_wikipedia, 8.0),
+        (_ddg_lite, 10.0),
+        (_ddg_html, 10.0),
+        (_bing_httpx, 10.0),
+    ):
+        res = _call_with_timeout(fn, q, budget)
+        if res:
+            return res[:k]
+    if (os.getenv("AYVIA_BROWSER_STUB") or "").strip() in {"1", "true", "yes"}:
+        return []
+    if (os.getenv("AYVIA_SEARCH_BROWSER") or "0").strip() not in {"1", "true", "yes"}:
+        return []
     for fn in (_google_browser, _bing_browser, _browser_search):
-        try:
-            res = fn(query)
-            if res:
-                return res[:k]
-        except Exception:
-            continue
+        res = _call_with_timeout(fn, q, 12.0)
+        if res:
+            return res[:k]
     return []
+
+
+def search_available() -> dict:
+    try:
+        res = _call_with_timeout(_wikipedia, "Ayvia", 3.0)
+        if res:
+            return {"ok": True, "engine": "wikipedia"}
+    except Exception as e:
+        return {"ok": False, "error": str(e)[:120]}
+    try:
+        res = _call_with_timeout(_ddg_api, "news", 3.0)
+        if res:
+            return {"ok": True, "engine": "duckduckgo"}
+    except Exception as e:
+        return {"ok": False, "error": str(e)[:120]}
+    return {"ok": False, "error": "поисковые источники не ответили"}
 
 
 def answer_web(query: str, user_id: str | None = None) -> dict:
@@ -191,23 +253,11 @@ def answer_web(query: str, user_id: str | None = None) -> dict:
                           "Попробуй переформулировать запрос.", "sources": []}
     lines = [f"{i+1}. {r['title']} — {r['url']}" + (f"\n   {r['snippet']}" if r.get("snippet") else "")
              for i, r in enumerate(res)]
-    # топ-результат параллельно открываем в живом браузере — скриншот в «Экране ИИ» (не тормозит)
-    try:
-        import threading
-        from live_browser import run_visual_agent
-        if str(res[0].get("url", "")).startswith("http"):
-            threading.Thread(
-                target=run_visual_agent,
-                args=(res[0]["url"], query),
-                kwargs={"user_id": user_id},
-                daemon=True,
-            ).start()
-    except Exception:
-        pass
     pages = []
     for item in res[:2]:
         try:
-            txt = fetch_text(item["url"], wait_js=True)[:3500]
+            page = httpx.get(item["url"], headers=UA, timeout=8, follow_redirects=True)
+            txt = clean_html(page.text or "")[:3500]
             if txt:
                 pages.append(f"--- ИСТОЧНИК: {item['url']} ---\n{txt}")
         except Exception:

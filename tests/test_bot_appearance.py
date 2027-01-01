@@ -337,7 +337,8 @@ def test_bot_chat_self_photo_uses_seed_and_assigns_first_avatar(iso_env, monkeyp
         assert payload2.get("seed") == 24680
         raw2 = store.query_one("SELECT payload_json FROM tasks WHERE id=?", (queued2.json()["task_id"],))
         stored2 = json.loads(raw2["payload_json"])
-        assert stored2.get("reference_b64")
+        assert stored2.get("scene_change") is True
+        assert not stored2.get("reference_b64")
         assert "платье" in (payload2.get("prompt") or "") or "dress" in (payload2.get("prompt") or "").lower()
         done2 = _wait_task(queued2.json()["task_id"], timeout=4.0)
         if done2.get("status") == "queued":
@@ -437,4 +438,4 @@ def test_frontend_has_real_bot_appearance_controls():
     assert "/api/bots/" in js
     assert "generate-avatar" in js
     assert "avatar_assigned" in js
-    assert "app.js?v=20270101-1" in html
+    assert "app.js?v=20270101-2" in html

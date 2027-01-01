@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>AYVIA AI</title>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="app.css?v=20270101-1">
-<link rel="stylesheet" href="mobile.css?v=20261225-10">
+<link rel="stylesheet" href="app.css?v=20270101-2">
+<link rel="stylesheet" href="mobile.css?v=20270101-2">
 </head>
 <body>
 <div id="authGate" class="overlay on" data-testid="auth-gate">
@@ -94,8 +94,8 @@
         <h1 id="chatTitle">Основной чат</h1>
         <p id="chatSub">AYVIA AI · ответы, фото, поиск и код</p>
       </div>
-      <div class="health" id="healthBadge" data-testid="health-badge" title="Проверка sd-node">
-        <span class="dot"></span><span id="healthText">sd-node…</span>
+      <div class="health" id="healthBadge" data-testid="health-badge" title="Проверка чата, фото и поиска">
+        <span class="dot"></span><span id="healthText">проверка…</span>
       </div>
       <button class="iconbtn mob-insp mob-only" id="openInspBtn" type="button" aria-label="Инспектор">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg>
@@ -105,12 +105,12 @@
     <div class="thread" id="thread">
       <div class="welcome" id="welcome">
         <h2>Чем помочь?</h2>
-        <p>Напишите запрос — ассистент ответит, нарисует, найдёт в сети или соберёт код.</p>
+        <p>Напиши запрос — ассистент ответит, нарисует, найдёт в сети или соберёт код.</p>
         <div class="chips">
           <button class="chip" type="button" data-quick="Проанализируй мои данные и покажи выводы">Анализ данных</button>
           <button class="chip" type="button" data-quick="Создай контент: пост для соцсетей">Создать контент</button>
           <button class="chip" type="button" data-quick="Нарисуй студийный портрет">Картинка</button>
-          <button class="chip" type="button" data-quick="Найди свежие новости про искусственный интеллект">Поиск в сети</button>
+          <button class="chip" type="button" data-search-chip="1">Поиск в сети</button>
         </div>
       </div>
       <div id="messages" data-testid="messages"></div>
@@ -133,11 +133,12 @@
           </button>
           <div class="menu" id="modelMenu" data-testid="model-menu"></div>
         </div>
+        <button class="ghost stop hidden" id="stopBtn" data-testid="stop-btn" type="button" title="Стоп">Стоп</button>
         <button class="send" id="sendBtn" data-testid="send-btn" type="button" title="Отправить" aria-label="Отправить">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M22 2L11 13M22 2l-7 20-4-9-9-4z"/></svg>
         </button>
       </div>
-      <div class="hint">AYVIA AI может ошибаться. Enter — отправить, Shift+Enter — новая строка.</div>
+      <div class="hint">AYVIA AI может ошибаться. Enter — отправить, Shift+Enter — новая строка. <button class="linkish hidden" id="retryBtn" data-testid="retry-btn" type="button">Повторить</button></div>
     </div>
   </main>
 
@@ -254,7 +255,7 @@
 </div>
 
 <div class="toast" id="toast"></div>
-<script src="app.js?v=20270101-1"></script
-<script src="agent_widget.js?v=20261225-12"></script>
+<script src="app.js?v=20270101-2"></script>
+<script src="agent_widget.js?v=20270101-2"></script>
 </body>
 </html>

@@ -221,11 +221,12 @@ def build_zip(task: str, context: list[dict] | None = None) -> dict:
     client = OpenAI(base_url=CONFIG["base_url"], api_key=CONFIG["api_key"])
     msgs = [{"role": "system", "content": CODER_SYSTEM}]
     # недавний диалог как контекст — чтобы понимать «собери вариант 2» и т.п.
-    for m in (context or [])[-6:]:
+    for m in (context or [])[-10:]:
         role = m.get("role")
         c = m.get("content")
         if role in ("user", "assistant") and isinstance(c, str) and c.strip():
-            msgs.append({"role": role, "content": c[:2000]})
+            limit = 12000 if role == "assistant" else 4000
+            msgs.append({"role": role, "content": c[:limit]})
     msgs.append({"role": "user", "content": task})
     model = os.getenv("CODER_MODEL", CONFIG["model"])
     resp = client.chat.completions.create(model=model, messages=msgs, temperature=0.3)
