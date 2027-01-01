@@ -36,7 +36,7 @@ def test_background_task_lifecycle(iso_env):
     msgs = cp.load_messages(sid)
     assert any(m["role"] == "assistant" for m in msgs)
     facts = cp.recall(uid)
-    assert any(f["key"] == "task_image" for f in facts)
+    assert not any(str(f["key"]).startswith("task_") for f in facts)
 
 
 def test_failed_task_persists_error(iso_env):

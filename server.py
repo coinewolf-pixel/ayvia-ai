@@ -142,6 +142,7 @@ class AssistIn(BaseModel):
     background: bool = False
     photo_model_id: str | None = None
     stream: bool = False
+    model: str | None = None
 
 class TtsIn(BaseModel):
     text: str
@@ -752,30 +753,35 @@ def _bot_photo_payload(uid: str, bot_id: str, text: str, photo_model_id: str | N
         pmid = named["id"]
         if named.get("appearance"):
             prompt = prompt + ". " + str(named["appearance"])[:400]
+    from bot_identity import wants_scene_change
     payload = {
         "prompt": prompt,
         "photo_model_id": pmid,
         "seed": meta.get("photo_seed"),
         "self_photo": True,
         "assign_avatar": not bm.has_avatar(uid, bot_id),
+        "scene_change": wants_scene_change(text),
     }
-    try:
-        av = bm.get_avatar(uid, bot_id)
-        import base64
-        from pathlib import Path
-        raw = Path(av["path"]).read_bytes()
-        payload["reference_b64"] = base64.b64encode(raw).decode()
-    except Exception:
-        ref_url = (meta.get("reference_image_url") or "").strip()
-        if ref_url:
-            try:
-                av = bm.get_avatar(uid, bot_id)
-                import base64
-                from pathlib import Path
-                raw = Path(av["path"]).read_bytes()
-                payload["reference_b64"] = base64.b64encode(raw).decode()
-            except Exception:
-                pass
+    # Face-crop avatar + low-denoise img2img keeps the portrait and drops nude/bed/full-body.
+    # Scene changes go txt2img with the bot seed so pose and setting can actually change.
+    if not payload["scene_change"]:
+        try:
+            av = bm.get_avatar(uid, bot_id)
+            import base64
+            from pathlib import Path
+            raw = Path(av["path"]).read_bytes()
+            payload["reference_b64"] = base64.b64encode(raw).decode()
+        except Exception:
+            ref_url = (meta.get("reference_image_url") or "").strip()
+            if ref_url:
+                try:
+                    av = bm.get_avatar(uid, bot_id)
+                    import base64
+                    from pathlib import Path
+                    raw = Path(av["path"]).read_bytes()
+                    payload["reference_b64"] = base64.b64encode(raw).decode()
+                except Exception:
+                    pass
     return payload
 
 
@@ -861,6 +867,7 @@ def assistant_endpoint(body: AssistIn, user: dict = Depends(current_user)):
                 "type": "chat", "answer": answer, "bot_id": body.bot_id,
                 "session_id": sid, "user_id": uid, "voice": user_voice(uid, body.bot_id),
             }
+        _persist_user_prompt(uid, body, text)
         if body.stream:
             return _stream_bot_chat(uid, body, text)
         try:
@@ -937,13 +944,28 @@ def assistant_endpoint(body: AssistIn, user: dict = Depends(current_user)):
                 ans = propose(text)
                 sid = _persist_assistant(uid, body, text, ans)
                 return {"type": "chat", "answer": ans, "session_id": sid, "user_id": uid}
-            out = build_zip(text, context=body.messages[:-1])
+            if body.background or _session_id(body) or body.stream:
+                return _enqueue_bg(uid, body, "code", {
+                    "prompt": text,
+                    "task": text,
+                    "context": body.messages[:-1],
+                })
+            import chat_persist as cp
+            context = body.messages[:-1]
+            sid = _session_id(body)
+            if sid:
+                stored = cp.as_llm_messages(sid, limit=0)
+                if stored:
+                    context = stored
+            out = build_zip(text, context=context)
             if out.get("fallback"):
                 ans = out.get("text") or "Готово."
                 sid = _persist_assistant(uid, body, text, ans)
                 return {"type": "chat", "answer": ans, "session_id": sid, "user_id": uid}
             out["type"] = "code"
             _credit(body.served_by, "code", 2.0, "код/zip")
+            sid = _persist_assistant(uid, body, text, out.get("note") or "Готовый проект.")
+            out["session_id"] = sid
             return out
         if intent == "image":
             # Чат всегда в фоне: CPU SDXL занимает 90–240с, Cloudflare рвёт запрос на 100с.
@@ -961,7 +983,7 @@ def assistant_endpoint(body: AssistIn, user: dict = Depends(current_user)):
             out["user_id"] = uid
             return out
         if intent == "search":
-            if body.background:
+            if body.background or _session_id(body) or body.stream:
                 return _enqueue_bg(uid, body, "search", {"query": text, "prompt": text})
             out = answer_web(text, user_id=uid)
             out["type"] = "search"
@@ -981,6 +1003,7 @@ def assistant_endpoint(body: AssistIn, user: dict = Depends(current_user)):
     except Exception:
         pass
 
+    _persist_user_prompt(uid, body, text)
     if body.stream:
         return _stream_main_chat(uid, body, text)
     try:
@@ -992,7 +1015,7 @@ def assistant_endpoint(body: AssistIn, user: dict = Depends(current_user)):
             )
         except Exception:
             msgs = body.messages
-        answer = chat(msgs)
+        answer = chat(msgs, model=body.model)
     except Exception as e:
         raise HTTPException(502, f"ошибка модели: {e}")
     _credit(body.served_by, "inference", 1.0, "чат")
@@ -1057,7 +1080,7 @@ def _stream_main_chat(uid: str, body: AssistIn, text: str):
         yield _sse("start", {"ok": True, "type": "chat"})
         final = ""
         try:
-            for event in _keepalive_iter(chat_stream(_packed_main_messages(uid, body))):
+            for event in _keepalive_iter(chat_stream(_packed_main_messages(uid, body), model=body.model)):
                 if isinstance(event, str):
                     yield event
                     continue
