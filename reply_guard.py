@@ -95,6 +95,25 @@ def strip_cjk_leak(text: str | None) -> str:
     return ""
 
 
+_FAKE_MEDIA_PLAN = re.compile(
+    r"("
+    r"generate_photo\.py|generate_video\.py|generate_image\.py|"
+    r"python3?\s+\S*generate[\w./-]*\.py|"
+    r"ffmpeg\s+(-y\s+)?-i\b|"
+    r"ffmpeg\s+-i\b|"
+    r"\bffmpeg\b|"
+    r"новый план задачи|"
+    r"сценарий видеоролика"
+    r")",
+    re.I,
+)
+
+
+def looks_like_fake_media_plan(text: str | None) -> bool:
+    """True when the model invents a local photo/video generation command."""
+    return bool(_FAKE_MEDIA_PLAN.search(text or ""))
+
+
 def guard_reply(user_text: str | None, model_output: str | None) -> tuple[str, bool]:
     """Вернуть (очищенный ответ, нужен_ли_повтор).
 

@@ -264,9 +264,9 @@ def bot_chat(account_id: str, bot_id: str, body: BotChatIn, user: dict = Depends
     from intent import wants_photo_request, wants_screen_agent, wants_web_search
     from router import classify, extract_url
 
-    photo_ask = bool(text) and (wants_photo_request(text) or classify(text) == "image")
+    from server import _bot_wants_photo, _bot_fake_plan_needs_photo, _bot_photo_payload
+    photo_ask = _bot_wants_photo(uid, bot_id, text, body.messages, None)
     if photo_ask:
-        from server import _bot_photo_payload
         import bg_tasks
 
         try:
@@ -340,6 +340,35 @@ def bot_chat(account_id: str, bot_id: str, body: BotChatIn, user: dict = Depends
             answer = VISION_FAIL_RU
         else:
             raise HTTPException(502, f"ошибка модели: {e}")
+    if _bot_fake_plan_needs_photo(uid, bot_id, text, answer, body.messages, None):
+        import bg_tasks
+        try:
+            payload = _bot_photo_payload(uid, bot_id, text, None)
+            task = bg_tasks.enqueue_photo(uid, "image", payload, bot_id=bot_id)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        except Exception as e:
+            raise HTTPException(502, f"не удалось поставить задачу: {e}")
+        try:
+            bm.append_history(uid, bot_id, "user", text)
+        except Exception:
+            pass
+        try:
+            meta = bm.get_bot(uid, bot_id)
+            voice = meta.get("voice") or "irina"
+        except Exception:
+            voice = "irina"
+        return {
+            "ok": True,
+            "type": "task",
+            "task": task,
+            "task_id": task.get("id"),
+            "bot_id": bot_id,
+            "voice": voice,
+            "user_id": uid,
+        }
+    from server import _scrub_fake_media_plan
+    answer = _scrub_fake_media_plan(answer)
     try:
         meta = bm.get_bot(uid, bot_id)
         voice = meta.get("voice") or "irina"

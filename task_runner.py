@@ -38,8 +38,8 @@ def _default_executors() -> None:
             raise RuntimeError("нет prompt для генерации фото")
         ref = p.get("reference_b64") or ""
         if ref:
-            from media import edit_image
-            return edit_image(
+            from photo_ops import apply_photo_op
+            return apply_photo_op(
                 ref,
                 prompt,
                 seed=p.get("seed"),
@@ -55,7 +55,7 @@ def _default_executors() -> None:
         )
 
     def run_edit(task: dict) -> dict:
-        from media import edit_image
+        from photo_ops import apply_photo_op
         p = store.loads(task["payload_json"], {}) or {}
         image = p.get("image") or ""
         instruction = p.get("instruction") or p.get("prompt") or ""
@@ -63,7 +63,7 @@ def _default_executors() -> None:
             raise RuntimeError("нет исходного изображения для редактирования")
         if not str(instruction).strip():
             raise RuntimeError("нет инструкции для редактирования фото")
-        return edit_image(
+        return apply_photo_op(
             image,
             instruction,
             seed=p.get("seed"),

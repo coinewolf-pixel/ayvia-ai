@@ -71,6 +71,15 @@ _ACTIVE = {
     "model": MODEL_ID,
     "backend": "pytorch",
     "ov_dir": None,
+    "ov_fallback_edit": False,
+}
+_MEM = {
+    "rss_mb": 0,
+    "hwm_mb": 0,
+    "peak_generate_rss_mb": 0,
+    "peak_edit_rss_mb": 0,
+    "last_generate_rss_mb": 0,
+    "last_edit_rss_mb": 0,
 }
 
 
@@ -425,34 +434,81 @@ def _load_openvino_txt2img(ov_path: Path):
     return _prepare_ov_pipe(loaded)
 
 
+def _rss_snapshot() -> dict:
+    rss = hwm = 0
+    try:
+        for line in Path("/proc/self/status").read_text(encoding="utf-8").splitlines():
+            if line.startswith("VmRSS:"):
+                rss = int(line.split()[1]) // 1024
+            elif line.startswith("VmHWM:"):
+                hwm = int(line.split()[1]) // 1024
+    except Exception:
+        pass
+    _MEM["rss_mb"] = rss
+    _MEM["hwm_mb"] = max(int(_MEM.get("hwm_mb") or 0), hwm)
+    return {"rss_mb": rss, "hwm_mb": hwm}
+
+
+def _malloc_trim() -> None:
+    try:
+        import ctypes
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except Exception:
+        pass
+
+
+def _release_request_memory() -> None:
+    gc.collect()
+    if torch is not None:
+        try:
+            if DEVICE == "cuda":
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
+    _malloc_trim()
+    _rss_snapshot()
+
+
+def _drop_pipes() -> None:
+    """Release every resident SDXL pipeline before loading a different backend."""
+    global pipe, img2img_pipe
+    pipe = None
+    img2img_pipe = None
+    gc.collect()
+    if torch is not None:
+        try:
+            if DEVICE == "cuda":
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
+    _malloc_trim()
+
+
 def _load_openvino_img2img(ov_path: Path, txt2img_pipe):
+    """Reuse the already compiled OpenVINO weights. Never load a second SDXL copy."""
     try:
         from optimum.intel.openvino import OVStableDiffusionXLImg2ImgPipeline
     except Exception as e:
         print(
             f"[sd_node] OpenVINO img2img class unavailable ({type(e).__name__}: {e}); "
-            "photo editing will use the PyTorch img2img pipeline",
+            "photo editing will swap to a single PyTorch pipeline",
             flush=True,
         )
         return None
     try:
-        loaded = None
-        if hasattr(OVStableDiffusionXLImg2ImgPipeline, "from_pipe"):
-            try:
-                loaded = OVStableDiffusionXLImg2ImgPipeline.from_pipe(txt2img_pipe)
-            except Exception:
-                loaded = None
-        if loaded is None:
-            loaded = OVStableDiffusionXLImg2ImgPipeline.from_pretrained(
-                str(ov_path),
-                device="CPU",
-                ov_config=_ov_config(),
+        if not hasattr(OVStableDiffusionXLImg2ImgPipeline, "from_pipe"):
+            print(
+                "[sd_node] OpenVINO img2img from_pipe unavailable; "
+                "refusing to load a second OpenVINO SDXL copy",
+                flush=True,
             )
+            return None
+        loaded = OVStableDiffusionXLImg2ImgPipeline.from_pipe(txt2img_pipe)
         return _prepare_ov_pipe(loaded)
     except Exception as e:
         print(
             f"[sd_node] OpenVINO img2img failed ({type(e).__name__}: {e}); "
-            "photo editing will use the PyTorch img2img pipeline",
+            "photo editing will swap to a single PyTorch pipeline",
             flush=True,
         )
         return None
@@ -501,23 +557,71 @@ def _try_load_openvino(selection: dict) -> bool:
             "falling back to PyTorch",
             flush=True,
         )
-        pipe = None
-        img2img_pipe = None
+        _drop_pipes()
         _ACTIVE["backend"] = "pytorch"
         _ACTIVE["ov_dir"] = None
         return False
 
 
+def _unload_openvino_load_pytorch() -> None:
+    """Drop OpenVINO first, then load one PyTorch pipeline for /edit."""
+    global pipe, img2img_pipe, _ACTIVE
+    if not _RUNTIME_OK:
+        raise RuntimeError("SDXL runtime (torch/diffusers) is not available")
+    print("[sd_node] unloading OpenVINO before PyTorch /edit fallback...", flush=True)
+    _drop_pipes()
+    loaded = _prepare_pipe(_load_sdxl_pipe())
+    pipe = loaded
+    img2img_pipe = StableDiffusionXLImg2ImgPipeline.from_pipe(loaded)
+    _ACTIVE["backend"] = "pytorch"
+    _ACTIVE["ov_fallback_edit"] = True
+    _release_request_memory()
+
+
+def _restore_openvino_after_edit() -> None:
+    """After a temporary PyTorch /edit, free it and bring OpenVINO back."""
+    global pipe, img2img_pipe, _ACTIVE
+    if not _ACTIVE.get("ov_fallback_edit"):
+        return
+    print("[sd_node] unloading PyTorch fallback and restoring OpenVINO...", flush=True)
+    _drop_pipes()
+    _ACTIVE["ov_fallback_edit"] = False
+    selection = {
+        "custom_model": None,
+        "active_lora": None,
+        "lora_scale": DEFAULT_LORA_SCALE,
+        "lora_trigger": "",
+        "hf_manifest": _ACTIVE.get("hf_manifest"),
+    }
+    if _try_load_openvino(selection):
+        _release_request_memory()
+        return
+    print("[sd_node] OpenVINO restore failed; keeping a single PyTorch pipeline", flush=True)
+    loaded = _prepare_pipe(_load_sdxl_pipe())
+    pipe = loaded
+    img2img_pipe = StableDiffusionXLImg2ImgPipeline.from_pipe(loaded)
+    _ACTIVE["backend"] = "pytorch"
+    _release_request_memory()
+
+
 def _ensure_img2img_pipe():
-    """Keep /edit working if OpenVINO img2img is missing: load PyTorch img2img on demand."""
-    global img2img_pipe
+    """Return img2img without ever keeping PyTorch and OpenVINO SDXL loaded together."""
+    global pipe, img2img_pipe
     if img2img_pipe is not None:
+        return img2img_pipe
+    if _ACTIVE.get("backend") == "openvino" and pipe is not None:
+        ov_img = _load_openvino_img2img(Path(_ACTIVE.get("ov_dir") or ov_dir()), pipe)
+        if ov_img is not None:
+            img2img_pipe = ov_img
+            return img2img_pipe
+        _unload_openvino_load_pytorch()
         return img2img_pipe
     if not _RUNTIME_OK:
         raise RuntimeError("SDXL runtime (torch/diffusers) is not available")
-    print("[sd_node] loading PyTorch img2img fallback for /edit...", flush=True)
-    loaded = _prepare_pipe(_load_sdxl_pipe())
-    img2img_pipe = StableDiffusionXLImg2ImgPipeline.from_pipe(loaded)
+    print("[sd_node] loading PyTorch img2img...", flush=True)
+    if pipe is None:
+        pipe = _prepare_pipe(_load_sdxl_pipe())
+    img2img_pipe = StableDiffusionXLImg2ImgPipeline.from_pipe(pipe)
     return img2img_pipe
 
 
@@ -857,6 +961,24 @@ def _default_max_side() -> int:
     return 1216
 
 
+def _edit_max_side() -> int:
+    """Cap /edit working resolution so CPU img2img stays inside the cgroup."""
+    raw = (os.getenv("SD_EDIT_MAX_SIDE") or "").strip()
+    if raw:
+        try:
+            return max(512, min(_default_max_side(), int(raw)))
+        except Exception:
+            pass
+    return 1024 if DEVICE == "cpu" else _default_max_side()
+
+
+def _clamp_wh(w: int, h: int, max_side: int) -> tuple[int, int]:
+    scale = min(max_side / max(w, h, 1), 1.0)
+    nw = max(256, int(w * scale) // 8 * 8)
+    nh = max(256, int(h * scale) // 8 * 8)
+    return nw, nh
+
+
 _BODY_POSE_RE = re.compile(
     r"\b("
     r"lying|reclining|sitting|seated|beds?|legs?|knees?|bikini|naked|nude|body|"
@@ -902,7 +1024,7 @@ def _pick_size(prompt: str, body: dict) -> tuple[int, int]:
         w = _round8(body.get("width"), w)
     if "height" in body:
         h = _round8(body.get("height"), h)
-    return w, h
+    return _clamp_wh(w, h, _default_max_side())
 
 
 def _fit_size(im: Image.Image, max_side: int | None = None) -> Image.Image:
@@ -931,6 +1053,13 @@ def status_payload() -> dict:
         "port": 7860,
         "backend": backend,
         "cpu_backend": cpu_backend_preference(),
+        "rss_mb": _rss_snapshot()["rss_mb"],
+        "hwm_mb": _MEM.get("hwm_mb") or 0,
+        "peak_generate_rss_mb": _MEM.get("peak_generate_rss_mb") or 0,
+        "peak_edit_rss_mb": _MEM.get("peak_edit_rss_mb") or 0,
+        "last_generate_rss_mb": _MEM.get("last_generate_rss_mb") or 0,
+        "last_edit_rss_mb": _MEM.get("last_edit_rss_mb") or 0,
+        "edit_max_side": _edit_max_side(),
         "active_lora": _ACTIVE.get("active_lora"),
         "custom_model": _ACTIVE.get("custom_model"),
         "lora_scale": _ACTIVE.get("lora_scale"),
@@ -983,6 +1112,10 @@ class Handler(BaseHTTPRequestHandler):
                         height=h,
                         generator=g,
                     ).images[0]
+                snap = _rss_snapshot()
+                _MEM["last_generate_rss_mb"] = snap["rss_mb"]
+                _MEM["peak_generate_rss_mb"] = max(int(_MEM.get("peak_generate_rss_mb") or 0), snap["rss_mb"], snap["hwm_mb"])
+                _release_request_memory()
             self._send_png(img)
             return
 
@@ -999,24 +1132,33 @@ class Handler(BaseHTTPRequestHandler):
                 steps = _clamp_steps(body.get("steps", DEFAULT_STEPS))
                 cfg = _clamp_cfg(body.get("cfg", DEFAULT_CFG))
                 full_p, use_neg = _build_edit_prompt(p)
-                src = _fit_size(
-                    Image.open(io.BytesIO(base64.b64decode(img_b64))).convert("RGB"),
-                    max_side=_default_max_side(),
-                )
+                raw = base64.b64decode(img_b64)
                 seed = _parse_seed(body.get("seed"))
                 g = _make_generator(seed)
                 with _lock:
-                    edit_pipe = _ensure_img2img_pipe()
-                    with torch.inference_mode():
-                        img = edit_pipe(
-                            prompt=full_p,
-                            negative_prompt=use_neg,
-                            image=src,
-                            strength=max(0.15, min(0.85, denoise)),
-                            num_inference_steps=steps,
-                            guidance_scale=cfg,
-                            generator=g,
-                        ).images[0]
+                    src = _fit_size(
+                        Image.open(io.BytesIO(raw)).convert("RGB"),
+                        max_side=_edit_max_side(),
+                    )
+                    try:
+                        edit_pipe = _ensure_img2img_pipe()
+                        with torch.inference_mode():
+                            img = edit_pipe(
+                                prompt=full_p,
+                                negative_prompt=use_neg,
+                                image=src,
+                                strength=max(0.15, min(0.85, denoise)),
+                                num_inference_steps=steps,
+                                guidance_scale=cfg,
+                                generator=g,
+                            ).images[0]
+                    finally:
+                        src = None
+                        _restore_openvino_after_edit()
+                        snap = _rss_snapshot()
+                        _MEM["last_edit_rss_mb"] = snap["rss_mb"]
+                        _MEM["peak_edit_rss_mb"] = max(int(_MEM.get("peak_edit_rss_mb") or 0), snap["rss_mb"], snap["hwm_mb"])
+                        _release_request_memory()
                 self._send_png(img)
             except Exception as e:
                 self._send_json(500, {"error": f"sd-node /edit: {type(e).__name__}: {e}"})
@@ -1038,7 +1180,7 @@ class Handler(BaseHTTPRequestHandler):
         img.save(buf, format="PNG")
         data = buf.getvalue()
         buf.close()
-        gc.collect()
+        _release_request_memory()
         self.send_response(200)
         self.send_header("Content-Type", "image/png")
         self.send_header("Content-Length", str(len(data)))

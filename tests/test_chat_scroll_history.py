@@ -44,7 +44,7 @@ def _run_node(script: str) -> dict:
 def test_app_js_cache_bust_and_source_hooks():
     js = _js()
     html = APP_HTML.read_text(encoding="utf-8")
-    assert 'src="app.js?v=20270101-2"' in html
+    assert 'src="app.js?v=20270102-1"' in html
     assert "function historyForApi()" in js
     assert "messages: historyForApi()" in js
     assert 'historyMsgs = loaded.map((m) => ({ role: m.role, content: typeof m.content === "string" ? m.content : parts(m.content).text }))' in js

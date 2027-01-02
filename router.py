@@ -34,7 +34,11 @@ INSTR = (
 
 _RE_URL = re.compile(r"(?:https?://)?(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}(?:/[^\s]*)?", re.I)
 _RE_GITHUB = re.compile(r"\b(github|гитхаб|коммит|commit|пуш|push|репозитор|опубликуй в гит|publikuy)\b", re.I)
-_RE_CODE = re.compile(r"\b(zip|sajt|sayt|site|lending|landing|prilojen|veb|webapp|skript|script|programm|igr|bot)", re.I)
+_RE_CODE = re.compile(
+    r"\b(zip|sajt|sayt|site|lending|landing|prilojen\w*|veb|webapp|"
+    r"skript\w*|scripts?|programm\w*|igr\w*|bots?)\b",
+    re.I,
+)
 _RE_IMG = re.compile(
     r"\b(narisu|kartink|foto|fota|fotk|izobrajen|izobrazhen|logotip|risunok|sazday|saazday|sdelay|delay|delai|dely|narisuy|нарисуй|создай|картинк|generiuy|generiruy|generir|genereir|sgen|naris|selfi|selfie|portret|portrait|avatar)"
     r"|\bart\b|\bfoto\b|\bфото\b|фотограф|сфотк|фотк|селфи|портрет|аватар|изображен", re.I)
@@ -56,28 +60,36 @@ _RE_NARRATIVE = re.compile(
     re.I,
 )
 _RE_PHOTO_TECH = re.compile(
-    r"\b(8k|4k|uhd|dslr|bokeh|photorealistic|photo-realistic|cinematic|"
-    r"film still|raw photo|shot on|35mm|50mm|85mm|studio lighting|"
-    r"dramatic lighting|side lighting|natural lighting|rim light|"
+    r"\b(8k|4k|uhd|dslr|bokeh|photorealistic|photo-realistic|photorealism|"
+    r"cinematic|film still|raw photo|shot on|35mm|50mm|85mm|studio lighting|"
+    r"dramatic lighting|side lighting|natural lighting|indoor lighting|"
+    r"soft lighting|rim light|highly detailed|ultra[- ]detailed|"
     r"golden hour|depth of field|looking at the camera|full[- ]body|"
-    r"full length|close[- ]up|headshot|soft lighting)\b",
+    r"full length|close[- ]up|headshot|soft lighting|"
+    r"фотореалист\w*|фотореализм|очень детал\w*|высокая детализац\w*|"
+    r"освещен\w*|мягк\w*\s+свет|студийн\w*\s+свет|"
+    r"fotorealist\w*|fotorealizm|ochen detal\w*|osveshchen\w*|osveschen\w*)\b",
     re.I,
 )
 _RE_SUBJECT = re.compile(
     r"\b(woman|women|man|men|girl|boy|person|people|lady|guy|model|"
-    r"portrait|face|девушка|девушку|женщина|женщину|мужчина|мужчину|"
-    r"парень|человек|портрет)\b",
+    r"portrait|face|девушка|девушку|девушки|женщина|женщину|женщины|"
+    r"мужчина|мужчину|блондинка|брюнетка|парень|человек|портрет|"
+    r"devushk\w*|jenshin\w*|zhenshchin\w*|muzhchin\w*|blondink\w*|"
+    r"bryunetk\w*|paren|chelovek)\b",
     re.I,
 )
 _RE_APPEARANCE = re.compile(
-    r"\b(hair|skin|eyes|wearing|dressed|outfit|skirt|dress|shirt|"
-    r"pale|blonde|brunette|wavy|curly|tall|slim|leather|"
-    r"волос|кож|глаз|одет|юбк|плать)\b",
+    r"\b(hair|skin|eyes|wearing|dressed|outfit|skirt|dress|shirt|lingerie|"
+    r"bodysuit|pale|blonde|brunette|wavy|curly|straight|tall|slim|leather|"
+    r"волос\w*|кож\w*|глаз\w*|одет\w*|юбк\w*|плать\w*|бель[её]|"
+    r"volos\w*|kozha|kozhe|glaz\w*|odet\w*|yubk\w*|platye)\b",
     re.I,
 )
 _RE_POSE = re.compile(
     r"\b(pose|poses|pozes|poza|pozy|standing|sitting|leaning|looking|"
-    r"pressed|against|raised|wall|позир|поза|позы|стоит|сидит|смотрит)\b",
+    r"pressed|against|raised|wall|armchair|позир|поза|позы|стоит|сидит|"
+    r"смотрит|кресл\w*|sidit|stoit|smotrit|kresl\w*)\b",
     re.I,
 )
 _RE_SEARCH = re.compile(
@@ -171,14 +183,15 @@ def classify(text: str) -> str:
         question = t.endswith(("?", "？")) or bool(_RE_QUESTION.search(low))
         if not question or _RE_DRAW_VERB.search(low):
             return "image"
+    # Descriptive prompts can contain words like "bottom"; check them before code.
+    if looks_like_image_prompt(t):
+        return "image"
     if _RE_SLIDES.search(low):
         return "slides"
     if wants_web_search(t) or _RE_SEARCH.search(low):
         return "search"
     if _RE_CODE.search(low) or is_build_cmd(low) or is_big_project(low):
         return "code"
-    if looks_like_image_prompt(t):
-        return "image"
     # Plain chat must not wait on a second Ollama classify call.
     if t.endswith(("?", "？")) or _RE_QUESTION.search(low) or not _RE_TOOL_HINT.search(low):
         _classify_cache[low] = (time.time(), "chat")

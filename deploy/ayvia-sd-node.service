@@ -19,7 +19,12 @@ Restart=always
 RestartSec=5
 TimeoutStartSec=0
 Nice=10
-MemoryMax=20G
+# 30 GiB host also keeps Ollama 7B resident. MemoryHigh starts reclaim
+# before the hard cap; MemoryMax stays below the old 20G kill that fired
+# when /edit loaded a second SDXL pipeline (anon-rss ~20.8G).
+MemoryHigh=15G
+MemoryMax=18G
+OOMPolicy=stop
 
 [Install]
 WantedBy=multi-user.target

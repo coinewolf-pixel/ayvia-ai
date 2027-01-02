@@ -76,7 +76,29 @@ _BED = re.compile(
 _SCENE_CHANGE = re.compile(
     r"("
     r"nude|naked|bed|bedroom|beach|пляж|dress|плать|suit|костюм|"
-    r"full[- ]body|в полный рост|pose|поз"
+    r"full[- ]body|в полный рост|pose|поз|"
+    r"shower|душ|ванн|bath|bathroom|кухн|kitchen"
+    r")",
+    re.I,
+)
+_PHOTO_FOLLOWUP = re.compile(
+    r"("
+    r"^\s*(a|á|а)\s+|"
+    r"\b(eshche|eshe|eshyo|ischyo)\b|"
+    r"\b(ещё|еще)\b|"
+    r"\b(vdushe|v\s*dushe|в\s*душе|v\s*dush)\b|"
+    r"\b(v\s*vann\w*|vvannoy|в\s*ванн\w*)\b|"
+    r"\b(na\s*plyazh\w*|na\s*plyaj\w*|на\s*пляж\w*)\b|"
+    r"\b(v\s*kuhne|на\s*кухн|na\s*kuhne)\b|"
+    r"\b(v\s*postel\w*|в\s*постел\w*)\b"
+    r")",
+    re.I,
+)
+_FOLLOWUP_PLACE = re.compile(
+    r"("
+    r"душ|ванн|пляж|кухн|постел|кроват|улиц|машин|"
+    r"dush|vann|plyazh|plyaj|kuhn|postel|krovat|"
+    r"shower|bath|beach|kitchen|bed"
     r")",
     re.I,
 )
@@ -162,6 +184,68 @@ def is_object_photo_request(text: str) -> bool:
     return bool(_OBJECT_PHOTO.search(t))
 
 
+def is_photo_followup(text: str) -> bool:
+    """Short continuation after a self-photo: «a vdushe est», «ещё», «а на пляже»."""
+    t = (text or "").strip()
+    if not t or len(t) > 80:
+        return False
+    if is_explicit_self_photo(t):
+        return False
+    if _PHOTO_FOLLOWUP.search(t) and (_FOLLOWUP_PLACE.search(t) or re.search(r"\b(eshche|eshe|ещё|еще)\b", t, re.I)):
+        return True
+    # Bare «a vdushe est» / «а в душе есть?» without the word photo.
+    if re.match(r"^\s*(a|а)\s+", t, re.I) and _FOLLOWUP_PLACE.search(t):
+        return True
+    if re.fullmatch(r"\s*(eshche|eshe|ещё|еще)(\s+(odno|odnu|foto|фото|raz|раз))?\s*[?？!]?\s*", t, re.I):
+        return True
+    return False
+
+
+def previous_was_self_photo(
+    messages: list | None,
+    extra_user_texts: list[str] | None = None,
+    current_text: str | None = None,
+) -> bool:
+    texts: list[str] = []
+    for item in extra_user_texts or []:
+        if item:
+            texts.append(str(item))
+    for msg in messages or []:
+        if not isinstance(msg, dict) or msg.get("role") != "user":
+            continue
+        content = msg.get("content")
+        if isinstance(content, str):
+            texts.append(content)
+        elif isinstance(content, list):
+            bits = []
+            for part in content:
+                if isinstance(part, dict) and part.get("type") == "text":
+                    bits.append(str(part.get("text") or ""))
+            if bits:
+                texts.append(" ".join(bits))
+    current = (current_text or "").strip()
+    if current and texts and texts[-1].strip() == current:
+        texts = texts[:-1]
+    elif current_text is None and texts:
+        texts = texts[:-1]
+    for text in reversed(texts[-8:]):
+        raw = (text or "").strip()
+        if not raw:
+            continue
+        if is_photo_followup(raw):
+            continue
+        if is_explicit_self_photo(raw):
+            return True
+        try:
+            from intent import wants_photo_request
+            if wants_photo_request(raw) and classify_bot_photo_request(raw) == "self":
+                return True
+        except Exception:
+            pass
+        return False
+    return False
+
+
 def classify_bot_photo_request(text: str, photo_model_id: str | None = None) -> str:
     """self | named | object — что рисовать в чате кастомного бота."""
     if is_explicit_self_photo(text):
@@ -170,6 +254,14 @@ def classify_bot_photo_request(text: str, photo_model_id: str | None = None) -> 
         return "named"
     if is_object_photo_request(text):
         return "object"
+    try:
+        from intent import wants_photo_request
+        from router import looks_like_image_prompt
+        # A pasted visual prompt is a scene request, not the bot's own selfie.
+        if looks_like_image_prompt(text) and not wants_photo_request(text):
+            return "object"
+    except Exception:
+        pass
     return "self"
 
 
@@ -189,7 +281,9 @@ def wants_scene_change(text: str) -> bool:
     if requested_nude(raw) or requested_bed(raw):
         return True
     blob = (raw + " " + translate_photo_text(raw)).lower()
-    return bool(_SCENE_CHANGE.search(blob))
+    if _SCENE_CHANGE.search(blob):
+        return True
+    return bool(re.search(r"(душ|dush|shower|ванн|vann|bath|пляж|plyazh|plyaj|beach)", blob))
 
 
 def scene_from_request(text: str) -> str:
@@ -219,8 +313,20 @@ def scene_from_request(text: str) -> str:
         scene = re.sub(r"\s+", " ", scene).strip(" .,!?:;")
     if scene and scene.lower() not in {"photo", "portrait", "nude", "n", "a"}:
         bits.append(scene)
+    blob = (raw + " " + translated).lower()
+    if re.search(r"(душ|dush|shower)", blob):
+        bits.append("in the shower, wet hair, bathroom tiles, water droplets")
+        scene = re.sub(r"\b(vdushe|v dushe|dushe|shower|в душе)\b", " ", scene, flags=re.I)
+        scene = re.sub(r"\s+", " ", scene).strip(" .,!?:;")
+    if re.search(r"(ванн|vann|bath)", blob):
+        bits.append("in the bathroom, bathtub, bathroom interior")
+        scene = re.sub(r"\b(vannoy|v vannoy|bathroom|bath|в ванной)\b", " ", scene, flags=re.I)
+        scene = re.sub(r"\s+", " ", scene).strip(" .,!?:;")
     if requested_nude(raw) or requested_bed(raw):
         bits.append("medium full body shot, body visible, not a face-only crop")
+    if scene and scene.lower() not in {"photo", "portrait", "nude", "n", "a", "est", "a est"}:
+        if scene not in bits:
+            bits.append(scene)
     if not bits:
         return "natural candid selfie portrait"
     return ", ".join(bits)
