@@ -228,8 +228,8 @@ def _lid_curves_from_photo(roi, mid, eye_dist, ir=None):
     upper = fit_poly_ys(smooth_ys(upper, 5), 2)
     lower = fit_poly_ys(smooth_ys(lower, 5), 2)
     # The iris has to fit inside the drawn opening. Lashes must not pinch it.
-    floor = max(int(1.70 * ir), int(0.070 * eye_dist), 4)
-    ceil = max(floor + 2, int(0.20 * eye_dist))
+    floor = max(int(1.85 * ir), int(0.086 * eye_dist), 5)
+    ceil = max(floor + 2, int(0.22 * eye_dist))
     for x in range(w):
         opened = int(lower[x] - upper[x])
         if opened < floor:
@@ -306,7 +306,7 @@ def lids_and_iris(gray, face):
             x1 = x0 + len(upper)
         # Photographed lids stay open enough for the iris. Lashes must not
         # pinch the opening into a scribble.
-        open_floor = max(4, int(1.55 * ir), int(0.068 * eye_dist))
+        open_floor = max(5, int(1.75 * ir), int(0.084 * eye_dist))
         for x in range(len(upper)):
             if lower[x] - upper[x] < open_floor:
                 mid_y = 0.5 * (float(upper[x]) + float(lower[x]))
