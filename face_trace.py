@@ -240,12 +240,21 @@ def lids_and_iris(gray, face):
         b = min(b, min(roi.shape[1] - 1, cx_local + half))
         if b - a < 5:
             a, b = max(0, cx_local - half), min(roi.shape[1] - 1, cx_local + half)
+        # Taper the photographed opening so the lids meet at the corners.
+        span = max(1, b - a)
+        taper = max(3, int(0.18 * span))
+        upper = upper.copy()
+        lower = lower.copy()
+        for x in range(a, b + 1):
+            edge = min(x - a, b - x)
+            t = min(1.0, edge / float(taper))
+            mid_y = 0.5 * (float(upper[x]) + float(lower[x]))
+            upper[x] = int(round(mid_y - t * (mid_y - float(upper[x]))))
+            lower[x] = int(round(mid_y + t * (float(lower[x]) - mid_y)))
         draw_span(ink, upper, x0, y0, a, b)
         draw_span(ink, lower, x0, y0, a, b)
-        if abs(int(upper[a]) - int(lower[a])) <= max(3, int(0.07 * eye_dist)):
-            cv2.line(ink, (x0 + a, y0 + int(upper[a])), (x0 + a, y0 + int(lower[a])), 1, 1)
-        if abs(int(upper[b]) - int(lower[b])) <= max(3, int(0.07 * eye_dist)):
-            cv2.line(ink, (x0 + b, y0 + int(upper[b])), (x0 + b, y0 + int(lower[b])), 1, 1)
+        cv2.line(ink, (x0 + a, y0 + int(upper[a])), (x0 + a, y0 + int(lower[a])), 1, 1)
+        cv2.line(ink, (x0 + b, y0 + int(upper[b])), (x0 + b, y0 + int(lower[b])), 1, 1)
         iris = iris_from_photo(blur, eye, eye_dist)
         if iris.any():
             mask = np.zeros((h, w), np.uint8)
@@ -420,9 +429,17 @@ def mouth_curves(gray, face):
     lm, rm = face["lms"][3], face["lms"][4]
     my = int((float(lm[1]) + float(rm[1])) / 2)
     mw = max(12, int(abs(float(rm[0]) - float(lm[0]))))
+    mx = int((float(lm[0]) + float(rm[0])) / 2)
     fh = max(8, face["box"][3] - face["box"][1])
-    x0 = max(0, int(min(lm[0], rm[0]) - 0.08 * mw))
-    x1 = min(w, int(max(lm[0], rm[0]) + 0.08 * mw))
+    nx, ny = [int(round(float(v))) for v in face["lms"][2]]
+    eye_dist = float(np.linalg.norm(face["lms"][1] - face["lms"][0]))
+    # YuNet mouth corners sometimes sit on the cheek. Recenter on the nose.
+    if abs(mx - nx) > 0.12 * eye_dist or my < ny + int(0.06 * fh):
+        mx = nx
+        my = max(my, ny + int(0.16 * fh))
+        mw = max(mw, int(0.70 * eye_dist))
+    x0 = max(0, int(mx - 0.58 * mw))
+    x1 = min(w, int(mx + 0.58 * mw))
     y0 = max(0, my - int(0.16 * fh))
     y1 = min(h, my + int(0.16 * fh))
     blur = cv2.GaussianBlur(gray, (0, 0), 1.0)
@@ -440,7 +457,7 @@ def mouth_curves(gray, face):
     lip_guess = float(np.percentile(roi, 38))
     bright = int(max(lip_guess + 46, np.percentile(roi, 93), float(np.median(roi)) + 50))
     teeth = (roi >= bright).astype(np.uint8)
-    teeth = cv2.morphologyEx(teeth, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 5)))
+    teeth = cv2.morphologyEx(teeth, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 7)))
     teeth = cv2.morphologyEx(teeth, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 2)))
     n, cc, stats, _ = cv2.connectedComponentsWithStats(teeth, 8)
     smile = None
@@ -449,9 +466,9 @@ def mouth_curves(gray, face):
         bw = int(stats[i, cv2.CC_STAT_WIDTH])
         bh = int(stats[i, cv2.CC_STAT_HEIGHT])
         cy = int(stats[i, cv2.CC_STAT_TOP] + bh / 2)
-        if bw < 0.38 * roi.shape[1] or bh < 3 or bh > 0.34 * roi.shape[0]:
+        if bw < 0.28 * roi.shape[1] or bh < 3 or bh > 0.38 * roi.shape[0]:
             continue
-        if abs(cy - mid) > 0.09 * fh:
+        if abs(cy - mid) > 0.12 * fh:
             continue
         blob_vals = roi[cc == i]
         if blob_vals.size == 0 or float(np.median(blob_vals)) < lip_guess + 38:

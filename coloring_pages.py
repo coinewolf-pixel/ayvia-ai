@@ -163,10 +163,18 @@ def skin_mask(bgr, faces):
         return np.zeros((h, w), np.uint8)
     med = np.median(np.concatenate(samples, axis=0), axis=0)
     dist = np.abs(ycrcb[:, :, 1].astype(np.int16) - int(med[1])) + np.abs(ycrcb[:, :, 2].astype(np.int16) - int(med[2]))
-    mask = (dist <= 32).astype(np.uint8)
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (13, 13)))
+    # Tight chroma, then keep only skin that is connected to a photographed face.
+    # Warm plaid, bokeh and wood otherwise flood the shirt and background.
+    mask = (dist <= 22).astype(np.uint8)
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
-    return mask
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
+    seed = face_ellipse((h, w), faces, 0.02)
+    n, cc, _, _ = cv2.connectedComponentsWithStats(mask, 8)
+    kept = np.zeros_like(mask)
+    for i in range(1, n):
+        if np.any((cc == i) & (seed > 0)):
+            kept[cc == i] = 1
+    return kept
 
 
 def draw_smooth_outline(ink, mask, min_area, thickness=2, holes=False):
@@ -930,8 +938,11 @@ def hair_mask(bgr, gray, faces, person=None):
         eye_y = int(min(float(le[1]), float(re[1])))
         eye_dist = float(np.linalg.norm(re - le))
         zone = np.zeros((h, w), np.uint8)
-        # Include the crown, side hair and hanging ponytails. Stop above the shirt.
-        zone[0: min(h, y1 + int(0.28 * fh)), max(0, x0 - int(0.82 * fw)): min(w, x1 + int(0.78 * fw))] = 1
+        # Include the crown, side hair and hanging ponytails.
+        zone[0: min(h, y1 + int(0.58 * fh)), max(0, x0 - int(0.82 * fw)): min(w, x1 + int(0.78 * fw))] = 1
+        # Keep the inner face out of the hair mass without punching a helmet hole.
+        eye_y_cut = max(0, eye_y - int(0.02 * fh))
+        zone[eye_y_cut: min(h, y1 + int(0.04 * fh)), max(0, x0 + int(0.16 * fw)): min(w, x1 - int(0.16 * fw))] = 0
         # Forehead sits above the eyes. A close-up box that starts in the hair
         # must not use the crown as the skin reference.
         fy0 = max(0, eye_y - int(0.28 * eye_dist))
@@ -958,19 +969,10 @@ def hair_mask(bgr, gray, faces, person=None):
         local = cv2.morphologyEx(local, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
         sm = cv2.GaussianBlur(local.astype(np.float32), (0, 0), 3.6)
         local = (sm >= 0.40).astype(np.uint8)
-        # Punch the inner face so a leaked shadow cannot fill the cheeks.
-        inner = np.zeros((h, w), np.uint8)
-        cv2.ellipse(
-            inner,
-            ((x0 + x1) // 2, int(y0 + 0.58 * fh)),
-            (max(6, int(0.36 * fw)), max(6, int(0.42 * fh))),
-            0, 0, 360, 1, -1,
-        )
-        local[inner > 0] = 0
         # A beard connected through the sideburns is not hair.
         mouth_y = int((float(face["lms"][3][1]) + float(face["lms"][4][1])) / 2)
-        below = np.arange(h)[:, None] > mouth_y
-        inside = (np.arange(w)[None, :] >= x0 - int(0.04 * fw)) & (np.arange(w)[None, :] <= x1 + int(0.04 * fw))
+        below = np.arange(h)[:, None] > max(mouth_y, y1 - int(0.08 * fh))
+        inside = (np.arange(w)[None, :] >= x0 + int(0.10 * fw)) & (np.arange(w)[None, :] <= x1 - int(0.10 * fw))
         local[below & inside] = 0
         # Keep components that touch the crown, not a collar or shirt.
         crown = np.zeros((h, w), np.uint8)
@@ -982,6 +984,12 @@ def hair_mask(bgr, gray, faces, person=None):
                 continue
             if np.any((cc == i) & (crown > 0)):
                 kept[cc == i] = 1
+        kept = photo_ops._fill_holes(kept)
+        # Shaved scalps match forehead skin. A thin dark rim is not hair.
+        scalp = blur[max(0, y0): max(1, eye_y), max(0, x0 + int(0.18 * fw)): min(w, x1 - int(0.18 * fw))]
+        hair_area = float(kept.mean()) * h * w
+        if scalp.size and abs(float(np.median(scalp)) - ref) < 16.0 and hair_area < 0.085 * fw * fh:
+            kept[:] = 0
         hair = np.maximum(hair, kept)
     return hair
 
@@ -989,30 +997,12 @@ def hair_mask(bgr, gray, faces, person=None):
 def hair_ink(bgr, gray, faces, person):
     h, w = gray.shape
     ink = np.zeros((h, w), np.uint8)
-    hair = hair_mask(bgr, gray, faces, person)
-    skin = skin_mask(bgr, faces)
-    if person is not None:
-        background = (person == 0).astype(np.uint8)
-    else:
-        background = (hair == 0).astype(np.uint8)
-    background[0, :] = 1
-    background[-1, :] = 1
-    background[:, 0] = 1
-    background[:, -1] = 1
-    near_bg = cv2.dilate(background, np.ones((9, 9), np.uint8))
+    hair = photo_ops._fill_holes(hair_mask(bgr, gray, faces, person))
     for face in faces:
         x0, y0, x1, y1 = face["box"]
         fw, fh = max(1, x1 - x0), max(1, y1 - y0)
-        # Outer hair against the background. The punched face hole is a helmet if drawn.
+        # Outer hair silhouette only. Filled holes keep the inner face edge from becoming a helmet.
         draw_smooth_outline(ink, hair, max(40, int(0.008 * fw * fh)), 2)
-        inner = np.zeros((h, w), np.uint8)
-        cv2.ellipse(
-            inner,
-            ((x0 + x1) // 2, int(y0 + 0.58 * fh)),
-            (max(8, int(0.40 * fw)), max(8, int(0.46 * fh))),
-            0, 0, 360, 1, -1,
-        )
-        ink[(inner > 0) & (near_bg == 0)] = 0
         le, re = face["lms"][0], face["lms"][1]
         eye_y = int(min(float(le[1]), float(re[1])))
         eye_dist = float(np.linalg.norm(re - le))
@@ -1068,10 +1058,11 @@ def beard_ink(gray, faces):
                 continue
             x, y, bw, bh = cv2.boundingRect(cnt)
             fill = area / float(max(1, bw * bh))
-            # A filled search window becomes a rectangle. A real beard is rounder.
-            if (bw > 0.78 * zw and bh > 0.62 * zh) and fill > 0.70:
+            chin_delta = float(np.median(cheek) - np.median(chin))
+            # A filled search window is a rectangle unless the chin is a real beard.
+            if chin_delta < 28 and (bw > 0.78 * zw and bh > 0.62 * zh) and fill > 0.70:
                 continue
-            if bw > 0.88 * zw and bh > 0.70 * zh:
+            if chin_delta < 28 and bw > 0.88 * zw and bh > 0.70 * zh:
                 continue
             # Keep the photographed beard on the jaw, not a neck shadow blob.
             if y > my + int(0.22 * fh) and bh < 0.18 * fh:
@@ -1133,19 +1124,22 @@ def clothing_ink(bgr, person, faces):
         texture = float(np.median(high[cloth_probe]))
         n_reg, _, _, _ = cv2.connectedComponentsWithStats((regions > 0).astype(np.uint8), 8)
         # Repeating cloth such as plaid is texture, not a printable region.
-        if texture >= 5.0 or n_reg > 14:
+        textured = texture >= 5.0 or n_reg > 14
+        if textured:
             # Plaid seams are texture. Keep the collar and large prints only.
             regions[:] = 0
+    else:
+        textured = False
     # Neckline and collar: clothing that meets photographed skin.
     skin = skin_mask(bgr, faces)
     cloth = ((person > 0) & (skin == 0) & (face == 0)).astype(np.uint8)
     neck = cv2.morphologyEx(cloth, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8))
-    neck[cv2.dilate(skin, np.ones((11, 11), np.uint8)) == 0] = 0
+    neck[cv2.dilate(skin, np.ones((15, 15), np.uint8)) == 0] = 0
     if faces:
         chin = max(int(f["box"][3]) for f in faces)
-        neck[: max(0, chin - int(0.08 * h))] = 0
-        neck[min(h, chin + int(0.28 * h)) :] = 0
-    neck = remove_small(neck, 40, 28)
+        neck[: max(0, chin - int(0.06 * h))] = 0
+        neck[min(h, chin + int(0.22 * h)) :] = 0
+    neck = remove_small(neck, 50, 32)
     # Large high-contrast graphics such as a printed heart or race bib.
     contrast = cv2.absdiff(gray, cv2.medianBlur(gray, 31))
     graphics = ((contrast >= 26) & (cloth > 0)).astype(np.uint8)
@@ -1160,7 +1154,10 @@ def clothing_ink(bgr, person, faces):
             continue
         blobs.append((area, i))
     blobs.sort(reverse=True)
-    for _area, i in blobs[:3]:
+    keep_n = 1 if textured else 3
+    if textured and blobs and blobs[0][0] < max(400, int(0.012 * h * w)):
+        blobs = []
+    for _area, i in blobs[:keep_n]:
         draw_smooth_outline(g_ink, (cc == i).astype(np.uint8), 40, 2)
     ink = np.maximum(regions, neck)
     ink = np.maximum(ink, g_ink)
@@ -1301,13 +1298,16 @@ def repair_person(bgr, faces, person):
     if fh < 0.28 * h:
         hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
         legs = (
-            ((hsv[:, :, 0] >= 35) & (hsv[:, :, 0] <= 95) & (hsv[:, :, 1] > 35) & (hsv[:, :, 2] > 30))
+            ((hsv[:, :, 0] >= 28) & (hsv[:, :, 0] <= 100) & (hsv[:, :, 1] > 28) & (hsv[:, :, 2] > 28))
             | ((skin > 0) & (np.arange(h)[:, None] > y1))
         ).astype(np.uint8)
         legs[: max(0, y1)] = 0
-        touch = cv2.dilate(person, np.ones((35, 35), np.uint8))
-        legs[touch == 0] = 0
-        person = np.maximum(person, legs)
+        # Grow downward from the torso so shorts and legs stay attached.
+        grown_legs = legs.copy()
+        for _ in range(8):
+            touch = cv2.dilate(np.maximum(person, grown_legs), np.ones((21, 21), np.uint8))
+            grown_legs = np.maximum(grown_legs, ((legs > 0) & (touch > 0)).astype(np.uint8))
+        person = np.maximum(person, grown_legs)
     person = photo_ops._fill_holes(person)
     largest = photo_ops._largest_component(person)
     if largest is None:
@@ -1429,13 +1429,17 @@ def grow_person(bgr, person, faces):
     if (y1 - y0) < 0.28 * h:
         hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
         legs = (
-            ((hsv[:, :, 0] >= 35) & (hsv[:, :, 0] <= 95) & (hsv[:, :, 1] > 40))
+            ((hsv[:, :, 0] >= 28) & (hsv[:, :, 0] <= 100) & (hsv[:, :, 1] > 28))
             | (skin > 0)
         ).astype(np.uint8)
         legs[: max(0, y1)] = 0
-        touch = cv2.dilate(grown, np.ones((31, 31), np.uint8))
-        legs[touch == 0] = 0
-        grown = np.maximum(grown, legs)
+        grown_legs = np.zeros_like(legs)
+        seed = cv2.dilate(grown, np.ones((31, 31), np.uint8))
+        grown_legs[((legs > 0) & (seed > 0))] = 1
+        for _ in range(8):
+            touch = cv2.dilate(np.maximum(grown, grown_legs), np.ones((21, 21), np.uint8))
+            grown_legs = np.maximum(grown_legs, ((legs > 0) & (touch > 0)).astype(np.uint8))
+        grown = np.maximum(grown, grown_legs)
         grown = photo_ops._fill_holes(grown)
         largest = photo_ops._largest_component(grown)
         if largest is not None:
