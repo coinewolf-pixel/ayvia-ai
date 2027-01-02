@@ -423,10 +423,12 @@
   }
 
   function highlightCode(src) {
+    // Highlight keywords on the escaped source first. Wrapping comments before
+    // the keyword pass rewrites class="cm" and leaks the raw tag into the page.
     return esc(src)
-      .replace(/(\/\/.*$|#.*$)/gm, '<span class="cm">$1</span>')
+      .replace(/\b(function|return|const|let|var|if|else|for|while|class|import|from|def|async|await|try|catch)\b/g, '<span class="kw">$1</span>')
       .replace(/(&quot;.*?&quot;|&#39;.*?&#39;)/g, '<span class="str">$1</span>')
-      .replace(/\b(function|return|const|let|var|if|else|for|while|class|import|from|def|async|await|try|catch)\b/g, '<span class="kw">$1</span>');
+      .replace(/(^|\n)([ \t]*(?:\/\/|#).*)$/gm, '$1<span class="cm">$2</span>');
   }
   function downloadText(name, text) {
     const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
@@ -442,6 +444,7 @@
     head.className = "code-h";
     head.appendChild(document.createTextNode(lang || "код"));
     const acts = document.createElement("div");
+    acts.className = "code-acts";
     const copy = document.createElement("button");
     copy.type = "button"; copy.className = "linkish"; copy.textContent = "Копировать";
     copy.onclick = async () => {

@@ -367,6 +367,8 @@ def bot_chat(account_id: str, bot_id: str, body: BotChatIn, user: dict = Depends
             "voice": voice,
             "user_id": uid,
         }
+    from server import _scrub_fake_media_plan
+    answer = _scrub_fake_media_plan(answer)
     try:
         meta = bm.get_bot(uid, bot_id)
         voice = meta.get("voice") or "irina"

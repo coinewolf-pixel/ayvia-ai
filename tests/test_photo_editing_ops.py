@@ -245,4 +245,4 @@ def test_sd_node_never_keeps_two_sdxl_pipelines():
     assert "isLocalPhotoOp" in js
     assert "lastChatImage" in js
     html = (ROOT / "web" / "app.html").read_text(encoding="utf-8")
-    assert "app.js?v=20270101-3" in html
+    assert "app.js?v=20270102-1" in html

@@ -464,6 +464,8 @@ def chat_endpoint(body: ChatIn, user: dict = Depends(current_user)):
             if body.bot_id and _bot_fake_plan_needs_photo(uid, body.bot_id, text, answer, body.messages, _session_id(body)):
                 payload = _bot_photo_payload(uid, body.bot_id, text, getattr(body, "photo_model_id", None))
                 return _enqueue_bg(uid, body, "image", payload)
+            if body.bot_id:
+                answer = _scrub_fake_media_plan(answer)
             if not answer or not str(answer).strip():
                 answer = "(модель вернула пустой ответ)"
     except VisionUnavailable as e:
@@ -827,8 +829,13 @@ def _bot_wants_photo(
 ) -> bool:
     from intent import wants_photo_request
     from bot_identity import is_photo_followup, previous_was_self_photo
+    from router import looks_like_image_prompt
 
-    if text and (wants_photo_request(text) or classify(text) == "image"):
+    if text and (
+        wants_photo_request(text)
+        or classify(text) == "image"
+        or looks_like_image_prompt(text)
+    ):
         return True
     if not text or not is_photo_followup(text):
         return False
@@ -853,14 +860,27 @@ def _bot_fake_plan_needs_photo(
     if _bot_wants_photo(uid, bot_id, text, messages, session_id):
         return True
     from bot_identity import wants_scene_change
+    from router import looks_like_image_prompt
     history = _bot_history_user_texts(uid, bot_id, session_id)
-    photo_intent = bool(
+    return bool(
         wants_photo_request(text)
+        or looks_like_image_prompt(text)
         or is_photo_followup(text)
         or wants_scene_change(text)
         or previous_was_self_photo(messages, extra_user_texts=history, current_text=text)
     )
-    return photo_intent
+
+
+_FAKE_PLAN_FALLBACK = (
+    "Не получилось выполнить этот план. Опиши фото ещё раз, и я его нарисую."
+)
+
+
+def _scrub_fake_media_plan(answer: str) -> str:
+    from reply_guard import looks_like_fake_media_plan
+    if looks_like_fake_media_plan(answer):
+        return _FAKE_PLAN_FALLBACK
+    return answer
 
 
 def _bot_photo_payload(uid: str, bot_id: str, text: str, photo_model_id: str | None) -> dict:
@@ -874,7 +894,6 @@ def _bot_photo_payload(uid: str, bot_id: str, text: str, photo_model_id: str | N
         return {"prompt": text, "photo_model_id": photo_model_id, "self_photo": False}
     if kind == "object":
         return {"prompt": text, "photo_model_id": None, "self_photo": False}
-
     prompt = build_self_photo_prompt(meta, text)
     pmid = None
     named = npm.find_by_name(uid, meta.get("name") or bot_id)
@@ -1012,6 +1031,7 @@ def assistant_endpoint(body: AssistIn, user: dict = Depends(current_user)):
             if _bot_fake_plan_needs_photo(uid, body.bot_id, text, answer, body.messages, _session_id(body)):
                 payload = _bot_photo_payload(uid, body.bot_id, text, body.photo_model_id)
                 return _enqueue_bg(uid, body, "image", payload)
+            answer = _scrub_fake_media_plan(answer)
             sid = _persist_assistant(uid, body, text, answer)
             from voice_prefs import get_voice as user_voice
             return {
@@ -1282,6 +1302,7 @@ def _stream_bot_chat(uid: str, body: AssistIn, text: str):
             except Exception as e:
                 final = "Не получилось нарисовать фото. Напиши ещё раз, пожалуйста."
                 print(f"[bot-photo-guard] {e}")
+        final = _scrub_fake_media_plan(final)
         sid = _persist_assistant(uid, body, text, final)
         yield _sse("done", {
             "type": "chat",

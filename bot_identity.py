@@ -254,6 +254,14 @@ def classify_bot_photo_request(text: str, photo_model_id: str | None = None) -> 
         return "named"
     if is_object_photo_request(text):
         return "object"
+    try:
+        from intent import wants_photo_request
+        from router import looks_like_image_prompt
+        # A pasted visual prompt is a scene request, not the bot's own selfie.
+        if looks_like_image_prompt(text) and not wants_photo_request(text):
+            return "object"
+    except Exception:
+        pass
     return "self"
 
 

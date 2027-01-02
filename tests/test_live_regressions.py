@@ -223,5 +223,5 @@ def test_frontend_oom_and_stream_hooks():
     assert "readAssistantSse" in js
     assert "stopBtn" in html
     assert "retryBtn" in html
-    assert 'src="app.js?v=20270101-3"' in html
+    assert 'src="app.js?v=20270102-1"' in html
     assert "</script>" in html

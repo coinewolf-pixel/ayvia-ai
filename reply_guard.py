@@ -100,7 +100,10 @@ _FAKE_MEDIA_PLAN = re.compile(
     r"generate_photo\.py|generate_video\.py|generate_image\.py|"
     r"python3?\s+\S*generate[\w./-]*\.py|"
     r"ffmpeg\s+(-y\s+)?-i\b|"
-    r"ffmpeg\s+-i\b"
+    r"ffmpeg\s+-i\b|"
+    r"\bffmpeg\b|"
+    r"новый план задачи|"
+    r"сценарий видеоролика"
     r")",
     re.I,
 )
