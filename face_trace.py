@@ -179,12 +179,17 @@ def _lid_curves_from_photo(roi, mid, eye_dist):
         return None
     upper = _fill_missing(upper, valid)
     lower = _fill_missing(lower, valid)
-    upper = smooth_ys(upper, 4)
-    lower = smooth_ys(lower, 4)
-    # Keep the opening from swallowing the brow or under-eye shadow.
+    upper = smooth_ys(upper, 8)
+    lower = smooth_ys(lower, 8)
+    # Keep the opening from swallowing the brow, lashes or under-eye shadow.
+    max_open = max(3, int(0.09 * eye_dist))
     for x in range(w):
         upper[x] = int(np.clip(upper[x], max(0, mid - max_half), mid))
         lower[x] = int(np.clip(lower[x], mid, min(h - 1, mid + max_half)))
+        if lower[x] - upper[x] > max_open:
+            extra = (lower[x] - upper[x]) - max_open
+            upper[x] = min(mid, upper[x] + extra // 3)
+            lower[x] = max(mid, lower[x] - (extra - extra // 3))
         if lower[x] < upper[x] + 1:
             lower[x] = min(h - 1, upper[x] + 1)
     return upper, lower, valid
@@ -199,7 +204,7 @@ def lids_and_iris(gray, face):
     gy = cv2.Sobel(blur, cv2.CV_32F, 0, 1, ksize=3)
     for eye in (le, re):
         cx, cy = int(round(float(eye[0]))), int(round(float(eye[1])))
-        rw, rh = max(12, int(0.38 * eye_dist)), max(6, int(0.11 * eye_dist))
+        rw, rh = max(12, int(0.32 * eye_dist)), max(6, int(0.12 * eye_dist))
         x0, x1 = max(0, cx - rw), min(w, cx + rw)
         y0, y1 = max(0, cy - rh), min(h, cy + rh)
         roi = blur[y0:y1, x0:x1]
@@ -210,14 +215,19 @@ def lids_and_iris(gray, face):
         traced = _lid_curves_from_photo(roi, mid, eye_dist)
         if traced is None:
             up_h = max(3, mid + 1)
-            upper = smooth_ys(viterbi_ridge(roi_gy[:up_h].astype(np.float32) + 0.04 * roi[:up_h], 2.6, 2), 5)
+            upper = smooth_ys(viterbi_ridge(roi_gy[:up_h].astype(np.float32) + 0.04 * roi[:up_h], 2.6, 2), 6)
             lo0 = max(0, mid - 1)
-            lower = smooth_ys(viterbi_ridge(-roi_gy[lo0:].astype(np.float32) + 0.04 * roi[lo0:], 2.6, 2), 5) + lo0
+            lower = smooth_ys(viterbi_ridge(-roi_gy[lo0:].astype(np.float32) + 0.04 * roi[lo0:], 2.6, 2), 6) + lo0
             valid = np.ones(roi.shape[1], bool)
         else:
             upper, lower, valid = traced
+        # Keep the photographed opening around the iris. Temple ticks are not lids.
+        cx_local = int(np.clip(cx - x0, 0, roi.shape[1] - 1))
+        half = max(8, int(0.23 * eye_dist))
+        valid = valid.copy()
+        valid[: max(0, cx_local - half)] = False
+        valid[min(roi.shape[1], cx_local + half + 1) :] = False
         a, b = eye_span(roi, upper, lower)
-        # Draw only the photographed opening. Filled-in corners become long ticks.
         xs = np.where(valid)[0]
         if xs.size:
             run = longest_run(valid)
@@ -226,13 +236,15 @@ def lids_and_iris(gray, face):
             else:
                 a = max(a, int(xs[0]))
                 b = min(b, int(xs[-1]))
+        a = max(a, max(0, cx_local - half))
+        b = min(b, min(roi.shape[1] - 1, cx_local + half))
         if b - a < 5:
-            a, b = 0, roi.shape[1] - 1
+            a, b = max(0, cx_local - half), min(roi.shape[1] - 1, cx_local + half)
         draw_span(ink, upper, x0, y0, a, b)
         draw_span(ink, lower, x0, y0, a, b)
-        if abs(int(upper[a]) - int(lower[a])) <= max(2, int(0.06 * eye_dist)):
+        if abs(int(upper[a]) - int(lower[a])) <= max(3, int(0.07 * eye_dist)):
             cv2.line(ink, (x0 + a, y0 + int(upper[a])), (x0 + a, y0 + int(lower[a])), 1, 1)
-        if abs(int(upper[b]) - int(lower[b])) <= max(2, int(0.06 * eye_dist)):
+        if abs(int(upper[b]) - int(lower[b])) <= max(3, int(0.07 * eye_dist)):
             cv2.line(ink, (x0 + b, y0 + int(upper[b])), (x0 + b, y0 + int(lower[b])), 1, 1)
         iris = iris_from_photo(blur, eye, eye_dist)
         if iris.any():
@@ -240,7 +252,6 @@ def lids_and_iris(gray, face):
             for x in range(a, b + 1):
                 yu = y0 + int(min(upper[x], lower[x]))
                 yl = y0 + int(max(upper[x], lower[x]))
-                # Keep a visible iris even when the photographed lids are close.
                 pad = 3 if (yl - yu) < 5 else 1
                 mask[max(0, yu - pad): min(h, yl + pad + 1), x0 + x] = 1
             iris[mask == 0] = 0
@@ -427,7 +438,7 @@ def mouth_curves(gray, face):
     # A photographed smile is a wide bright teeth band, not a thin lip seam.
     # Teeth must be clearly brighter than the lips, including on dark skin.
     lip_guess = float(np.percentile(roi, 38))
-    bright = int(max(lip_guess + 36, np.percentile(roi, 90), float(np.median(roi)) + 42))
+    bright = int(max(lip_guess + 46, np.percentile(roi, 93), float(np.median(roi)) + 50))
     teeth = (roi >= bright).astype(np.uint8)
     teeth = cv2.morphologyEx(teeth, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 5)))
     teeth = cv2.morphologyEx(teeth, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 2)))
@@ -438,23 +449,19 @@ def mouth_curves(gray, face):
         bw = int(stats[i, cv2.CC_STAT_WIDTH])
         bh = int(stats[i, cv2.CC_STAT_HEIGHT])
         cy = int(stats[i, cv2.CC_STAT_TOP] + bh / 2)
-        if bw < 0.34 * roi.shape[1] or bh < 3 or bh > 0.38 * roi.shape[0]:
+        if bw < 0.38 * roi.shape[1] or bh < 3 or bh > 0.34 * roi.shape[0]:
             continue
-        if abs(cy - mid) > 0.10 * fh:
+        if abs(cy - mid) > 0.09 * fh:
             continue
         blob_vals = roi[cc == i]
-        if blob_vals.size == 0 or float(np.median(blob_vals)) < lip_guess + 28:
+        if blob_vals.size == 0 or float(np.median(blob_vals)) < lip_guess + 38:
             continue
         if smile is None or area > smile[0]:
             smile = (area, i, bw, bh)
     if smile is not None:
         blob = (cc == smile[1]).astype(np.uint8)
-        sm = cv2.GaussianBlur(blob.astype(np.float32), (0, 0), 1.5)
+        sm = cv2.GaussianBlur(blob.astype(np.float32), (0, 0), 1.8)
         blob = (sm >= 0.45).astype(np.uint8)
-        contours, _ = cv2.findContours(blob * 255, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
-        if contours:
-            cnt = max(contours, key=cv2.contourArea) + np.array([[[x0, y0]]])
-            cv2.drawContours(ink, [cnt], -1, 1, 1)
         upper = np.zeros(roi.shape[1], np.int32)
         lower = np.zeros(roi.shape[1], np.int32)
         valid = blob.any(axis=0)
@@ -464,8 +471,12 @@ def mouth_curves(gray, face):
                 upper[x] = int(ys.min())
                 lower[x] = int(ys.max())
         if int(valid.sum()) >= 8:
-            upper = smooth_ys(_fill_missing(upper, valid), 5)
-            lower = smooth_ys(_fill_missing(lower, valid), 5)
+            upper = smooth_ys(_fill_missing(upper, valid), 6)
+            lower = smooth_ys(_fill_missing(lower, valid), 6)
+            run = longest_run(valid)
+            if run is not None and run[1] - run[0] >= 8:
+                draw_span(ink, upper, x0, y0, run[0], run[1])
+                draw_span(ink, lower, x0, y0, run[0], run[1])
             # Lip edges sit just outside the photographed teeth.
             reach = max(4, int(0.055 * fh))
             up_cost = np.full(roi.shape, 1e3, np.float32)
@@ -478,8 +489,8 @@ def mouth_curves(gray, face):
                     up_cost[u0:u1, x] = roi[u0:u1, x].astype(np.float32) + 0.15 * gy[u0:u1, x]
                 if l1 > l0:
                     lo_cost[l0:l1, x] = roi[l0:l1, x].astype(np.float32) - 0.15 * gy[l0:l1, x]
-            lip_u = smooth_ys(viterbi_ridge(up_cost, 1.8, 2), 5)
-            lip_l = smooth_ys(viterbi_ridge(lo_cost, 1.8, 2), 5)
+            lip_u = smooth_ys(viterbi_ridge(up_cost, 2.2, 2), 6)
+            lip_l = smooth_ys(viterbi_ridge(lo_cost, 2.2, 2), 6)
             cv2.polylines(ink, [poly(lip_u)], False, 1, 1, lineType=cv2.LINE_8)
             cv2.polylines(ink, [poly(lip_l)], False, 1, 1, lineType=cv2.LINE_8)
             return ink
@@ -504,8 +515,8 @@ def mouth_curves(gray, face):
             if abs(y - sy) > reach:
                 up[y, x] += 50
                 lo[y, x] += 50
-    upper = smooth_ys(viterbi_ridge(up, 1.9, 2), 5)
-    lower = smooth_ys(viterbi_ridge(lo, 1.9, 2), 5)
+    upper = smooth_ys(viterbi_ridge(up, 2.2, 2), 6)
+    lower = smooth_ys(viterbi_ridge(lo, 2.2, 2), 6)
     cv2.polylines(ink, [poly(upper)], False, 1, 1, lineType=cv2.LINE_8)
     cv2.polylines(ink, [poly(lower)], False, 1, 1, lineType=cv2.LINE_8)
     seam_vals = np.array([roi[int(seam[x]), x] for x in range(len(seam))])
@@ -550,17 +561,12 @@ def nose_curves(gray, face):
         cnt = max(contours, key=cv2.contourArea)
         if len(cnt) >= 5:
             (ex, ey), (aw, ah), ang = cv2.fitEllipse(cnt)
-            # Photographed nostrils are wider than they are tall.
-            if ah > 1.35 * aw:
-                cnt = cnt + np.array([[[x0, y0]]])
-                cv2.drawContours(ink, [cnt], -1, 1, 1)
-            else:
-                cv2.ellipse(
-                    ink,
-                    (int(ex + x0), int(ey + y0)),
-                    (max(1, int(aw / 2)), max(1, int(ah / 2))),
-                    ang, 0, 360, 1, 1,
-                )
+            cv2.ellipse(
+                ink,
+                (int(ex + x0), int(ey + y0)),
+                (max(1, int(min(aw, 0.10 * eye_dist) / 2)), max(1, int(min(ah, 0.07 * fh) / 2))),
+                ang, 0, 360, 1, 1,
+            )
         else:
             cnt = cnt + np.array([[[x0, y0]]])
             cv2.drawContours(ink, [cnt], -1, 1, 1)
@@ -568,8 +574,8 @@ def nose_curves(gray, face):
     by0, by1 = max(0, ny - int(0.01 * fh)), min(h, ny + int(0.075 * fh))
     bx0, bx1 = max(0, nx - int(0.16 * eye_dist)), min(w, nx + int(0.16 * eye_dist))
     band = gy[by0:by1, bx0:bx1]
-    if band.size >= 16:
-        ys = smooth_ys(viterbi_ridge(-band.astype(np.float32), 2.8, 2), 5)
+    if band.size >= 16 and float(np.median(band.max(axis=0))) >= 8.0:
+        ys = smooth_ys(viterbi_ridge(-band.astype(np.float32), 2.8, 2), 6)
         pts = np.stack([np.arange(len(ys)) + bx0, ys + by0], 1).astype(np.int32)
         cv2.polylines(ink, [pts], False, 1, 1, lineType=cv2.LINE_8)
     return ink
