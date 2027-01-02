@@ -457,7 +457,13 @@ def chat_endpoint(body: ChatIn, user: dict = Depends(current_user)):
                     raise HTTPException(404, "бот не найден")
             answer = _safe_image_answer(uid, body, msgs)
         else:
+            if body.bot_id and _bot_wants_photo(uid, body.bot_id, text, body.messages, _session_id(body)):
+                payload = _bot_photo_payload(uid, body.bot_id, text, getattr(body, "photo_model_id", None))
+                return _enqueue_bg(uid, body, "image", payload)
             answer = chat(msgs, vision=False)
+            if body.bot_id and _bot_fake_plan_needs_photo(uid, body.bot_id, text, answer, body.messages, _session_id(body)):
+                payload = _bot_photo_payload(uid, body.bot_id, text, getattr(body, "photo_model_id", None))
+                return _enqueue_bg(uid, body, "image", payload)
             if not answer or not str(answer).strip():
                 answer = "(модель вернула пустой ответ)"
     except VisionUnavailable as e:
@@ -792,6 +798,71 @@ def _maybe_start_bot_screen_agent(uid: str, body: AssistIn, text: str) -> dict |
     }
 
 
+def _bot_history_user_texts(uid: str, bot_id: str, session_id: str | None = None) -> list[str]:
+    texts: list[str] = []
+    try:
+        import bots_manager as bm
+        for row in bm.recent_history(uid, bot_id, limit=16):
+            if row.get("role") == "user" and row.get("content"):
+                texts.append(str(row.get("content")))
+    except Exception:
+        pass
+    if session_id:
+        try:
+            import chat_persist as cp
+            for row in cp.load_messages(session_id, limit=16):
+                if row.get("role") == "user" and row.get("content"):
+                    texts.append(str(row.get("content")))
+        except Exception:
+            pass
+    return texts
+
+
+def _bot_wants_photo(
+    uid: str,
+    bot_id: str,
+    text: str,
+    messages: list | None = None,
+    session_id: str | None = None,
+) -> bool:
+    from intent import wants_photo_request
+    from bot_identity import is_photo_followup, previous_was_self_photo
+
+    if text and (wants_photo_request(text) or classify(text) == "image"):
+        return True
+    if not text or not is_photo_followup(text):
+        return False
+    history = _bot_history_user_texts(uid, bot_id, session_id)
+    return previous_was_self_photo(messages, extra_user_texts=history, current_text=text)
+
+
+def _bot_fake_plan_needs_photo(
+    uid: str,
+    bot_id: str,
+    text: str,
+    answer: str,
+    messages: list | None = None,
+    session_id: str | None = None,
+) -> bool:
+    from reply_guard import looks_like_fake_media_plan
+    from bot_identity import is_photo_followup, previous_was_self_photo
+    from intent import wants_photo_request
+
+    if not looks_like_fake_media_plan(answer):
+        return False
+    if _bot_wants_photo(uid, bot_id, text, messages, session_id):
+        return True
+    from bot_identity import wants_scene_change
+    history = _bot_history_user_texts(uid, bot_id, session_id)
+    photo_intent = bool(
+        wants_photo_request(text)
+        or is_photo_followup(text)
+        or wants_scene_change(text)
+        or previous_was_self_photo(messages, extra_user_texts=history, current_text=text)
+    )
+    return photo_intent
+
+
 def _bot_photo_payload(uid: str, bot_id: str, text: str, photo_model_id: str | None) -> dict:
     import bots_manager as bm
     import named_photo_models as npm
@@ -883,6 +954,7 @@ def assistant_endpoint(body: AssistIn, user: dict = Depends(current_user)):
     photo_ask = bool(text) and (wants_photo_request(text) or classify(text) == "image")
 
     if body.bot_id:
+        photo_ask = _bot_wants_photo(uid, body.bot_id, text, body.messages, _session_id(body))
         try:
             import bots_manager as bm
             bm.get_bot(uid, body.bot_id)
@@ -937,6 +1009,9 @@ def assistant_endpoint(body: AssistIn, user: dict = Depends(current_user)):
                 uid, body.bot_id, body.messages,
                 session_id=_session_id(body), persist=False,
             )
+            if _bot_fake_plan_needs_photo(uid, body.bot_id, text, answer, body.messages, _session_id(body)):
+                payload = _bot_photo_payload(uid, body.bot_id, text, body.photo_model_id)
+                return _enqueue_bg(uid, body, "image", payload)
             sid = _persist_assistant(uid, body, text, answer)
             from voice_prefs import get_voice as user_voice
             return {
@@ -1198,6 +1273,15 @@ def _stream_bot_chat(uid: str, body: AssistIn, text: str):
         except Exception as e:
             yield _sse("error", {"detail": f"ошибка модели: {e}"})
             return
+        if body.bot_id and _bot_fake_plan_needs_photo(uid, body.bot_id, text, final, body.messages, sid):
+            try:
+                payload = _bot_photo_payload(uid, body.bot_id, text, body.photo_model_id)
+                queued = _enqueue_bg(uid, body, "image", payload)
+                yield _sse("done", queued)
+                return
+            except Exception as e:
+                final = "Не получилось нарисовать фото. Напиши ещё раз, пожалуйста."
+                print(f"[bot-photo-guard] {e}")
         sid = _persist_assistant(uid, body, text, final)
         yield _sse("done", {
             "type": "chat",

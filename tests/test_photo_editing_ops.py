@@ -236,8 +236,11 @@ def test_sd_node_never_keeps_two_sdxl_pipelines():
     assert "MemoryHigh=15G" in service
     assert "MemoryMax=18G" in service
     dropin = (ROOT / "deploy" / "ayvia-sd-node.service.d" / "memory.conf").read_text(encoding="utf-8")
-    assert "MemoryHigh=15G" in dropin
-    assert "MemoryMax=18G" in dropin
+    assert "MemoryHigh=22G" in dropin
+    assert "MemoryMax=24G" in dropin
+    docs = (ROOT / "docs" / "SD_NODE_MEMORY.md").read_text(encoding="utf-8")
+    assert "22G" in docs and "24G" in docs
+    assert "Do not lower that live drop-in" in docs
     js = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
     assert "isLocalPhotoOp" in js
     assert "lastChatImage" in js

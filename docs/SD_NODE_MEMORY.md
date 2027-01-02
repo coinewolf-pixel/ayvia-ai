@@ -31,6 +31,8 @@ MemoryMax=18G
 
 ## Live drop-in
 
+The repo unit uses `MemoryHigh=15G` and `MemoryMax=18G` for a fresh install. On the live host, keep the current drop-in at `MemoryHigh=22G` and `MemoryMax=24G` until `/status` peaks are measured. Do not lower that live drop-in to 15G/18G before those peaks are known.
+
 If the installed unit still has `MemoryMax=20G`, do not edit the vendor file by hand. Add the override:
 
 ```bash
