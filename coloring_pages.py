@@ -13,6 +13,18 @@ import numpy as np
 import photo_ops
 
 
+def face_trace_smooth(ys, k=6):
+    src = np.asarray(ys, np.float32)
+    out = src.copy()
+    span = max(1, int(k))
+    for i in range(len(src)):
+        out[i] = float(np.median(src[max(0, i - span): min(len(src), i + span + 1)]))
+    src = out.copy()
+    for i in range(len(src)):
+        out[i] = float(np.mean(src[max(0, i - span): min(len(src), i + span + 1)]))
+    return np.round(out).astype(np.int32)
+
+
 def guided_filter(guide, src, radius, eps):
     r = max(1, int(radius))
     k = (2 * r + 1, 2 * r + 1)
@@ -157,13 +169,14 @@ def skin_mask(bgr, faces):
     return mask
 
 
-def draw_smooth_outline(ink, mask, min_area, thickness=2):
+def draw_smooth_outline(ink, mask, min_area, thickness=2, holes=False):
     """Draw a closed, photo-smoothed contour. No polygon approximation."""
     if mask is None or not np.any(mask):
         return
     sm = cv2.GaussianBlur((mask > 0).astype(np.float32), (0, 0), 3.4)
     clean = (sm >= 0.46).astype(np.uint8)
-    contours, _ = cv2.findContours(clean * 255, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    mode = cv2.RETR_CCOMP if holes else cv2.RETR_EXTERNAL
+    contours, _ = cv2.findContours(clean * 255, mode, cv2.CHAIN_APPROX_NONE)
     for cnt in contours:
         if abs(cv2.contourArea(cnt)) < min_area:
             continue
@@ -913,33 +926,36 @@ def hair_mask(bgr, gray, faces, person=None):
     for face in faces:
         x0, y0, x1, y1 = face["box"]
         fw, fh = max(1, x1 - x0), max(1, y1 - y0)
+        le, re = face["lms"][0], face["lms"][1]
+        eye_y = int(min(float(le[1]), float(re[1])))
+        eye_dist = float(np.linalg.norm(re - le))
         zone = np.zeros((h, w), np.uint8)
         # Include the crown, side hair and hanging ponytails.
         zone[0: min(h, y1 + int(0.62 * fh)), max(0, x0 - int(0.82 * fw)): min(w, x1 + int(0.78 * fw))] = 1
-        # Keep the inner face out of the hair mass, but do not punch a geometric helmet.
-        inner = np.zeros((h, w), np.uint8)
-        cv2.ellipse(
-            inner,
-            ((x0 + x1) // 2, int(y0 + 0.58 * fh)),
-            (max(6, int(0.34 * fw)), max(6, int(0.40 * fh))),
-            0, 0, 360, 1, -1,
-        )
-        zone[inner > 0] = 0
-        fore = blur[max(0, y0 + int(0.08 * fh)): min(h, y0 + int(0.24 * fh)),
-                    max(0, x0 + int(0.30 * fw)): min(w, x1 - int(0.30 * fw))]
+        # Forehead sits above the eyes. A close-up box that starts in the hair
+        # must not use the crown as the skin reference.
+        fy0 = max(0, eye_y - int(0.28 * eye_dist))
+        fy1 = max(fy0 + 2, eye_y - int(0.10 * eye_dist))
+        fx0 = max(0, int(min(float(le[0]), float(re[0])) + 0.12 * eye_dist))
+        fx1 = min(w, int(max(float(le[0]), float(re[0])) - 0.12 * eye_dist))
+        fore = blur[fy0:fy1, fx0:fx1]
+        if fore.size < 12:
+            fore = blur[max(0, y0 + int(0.18 * fh)): min(h, y0 + int(0.32 * fh)),
+                        max(0, x0 + int(0.30 * fw)): min(w, x1 - int(0.30 * fw))]
         ref = float(np.median(fore)) if fore.size else 120.0
         # Curly highlights sit well above 96. Stay darker than forehead skin.
-        thr = min(138.0, max(48.0, ref - 18.0))
+        thr = min(158.0, max(48.0, ref - 10.0))
         local = ((blur <= thr) & (zone > 0) & (skin == 0)).astype(np.uint8)
         if person is not None:
             local = local & cv2.dilate(person, np.ones((31, 31), np.uint8))
-        local = cv2.morphologyEx(local, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (21, 21)), iterations=2)
-        local = cv2.morphologyEx(local, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
-        sm = cv2.GaussianBlur(local.astype(np.float32), (0, 0), 4.8)
+        close_k = 25 if eye_dist > 90 else 17
+        local = cv2.morphologyEx(local, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (close_k, close_k)), iterations=2)
+        local = cv2.morphologyEx(local, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
+        sm = cv2.GaussianBlur(local.astype(np.float32), (0, 0), 3.6)
         local = (sm >= 0.40).astype(np.uint8)
         # Keep components that touch the head, not distant background blobs.
         head = np.zeros((h, w), np.uint8)
-        cv2.ellipse(head, ((x0 + x1) // 2, int(y0 + 0.42 * fh)), (max(8, int(0.58 * fw)), max(8, int(0.62 * fh))), 0, 0, 360, 1, -1)
+        cv2.ellipse(head, ((x0 + x1) // 2, int(min(h - 1, max(0, eye_y)))), (max(8, int(0.62 * fw)), max(8, int(0.70 * fh))), 0, 0, 360, 1, -1)
         touch = cv2.dilate(head, np.ones((25, 25), np.uint8))
         n, cc, stats, _ = cv2.connectedComponentsWithStats(local, 8)
         kept = np.zeros_like(local)
@@ -960,17 +976,26 @@ def hair_ink(bgr, gray, faces, person):
     for face in faces:
         x0, y0, x1, y1 = face["box"]
         fw, fh = max(1, x1 - x0), max(1, y1 - y0)
+        # Outer hair silhouette only. The inner hole of a punched face becomes a helmet.
         draw_smooth_outline(ink, hair, max(40, int(0.008 * fw * fh)), 2)
-        # Hairline is the photographed boundary between hair and forehead skin.
-        skin_d = cv2.dilate(skin, np.ones((9, 9), np.uint8))
-        hairline = cv2.morphologyEx(hair, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8))
-        hairline[(skin_d == 0) | (hair == 0)] = 0
-        band = np.zeros((h, w), np.uint8)
-        band[max(0, y0): min(h, y0 + int(0.42 * fh)), max(0, x0 - int(0.08 * fw)): min(w, x1 + int(0.08 * fw))] = 1
-        hairline[band == 0] = 0
-        hairline = remove_small(hairline, 18, max(16, fw // 10))
-        if hairline.any():
-            ink = np.maximum(ink, smooth_lines(hairline, 1.4))
+        le, re = face["lms"][0], face["lms"][1]
+        eye_y = int(min(float(le[1]), float(re[1])))
+        eye_dist = float(np.linalg.norm(re - le))
+        # Hairline: lowest hair pixel above the brows, followed across the forehead.
+        hairline = []
+        x_left = max(0, int(min(float(le[0]), float(re[0])) - 0.18 * eye_dist))
+        x_right = min(w - 1, int(max(float(le[0]), float(re[0])) + 0.18 * eye_dist))
+        y_top = max(0, eye_y - int(0.55 * eye_dist))
+        y_bot = max(y_top + 2, eye_y - int(0.12 * eye_dist))
+        for x in range(x_left, x_right + 1):
+            col = hair[y_top:y_bot, x]
+            ys = np.where(col > 0)[0]
+            if ys.size:
+                hairline.append([x, y_top + int(ys.max())])
+        if len(hairline) >= 8:
+            pts = np.array(hairline, np.int32)
+            pts[:, 1] = face_trace_smooth(pts[:, 1])
+            cv2.polylines(ink, [pts], False, 1, 2, lineType=cv2.LINE_AA)
     return ink
 
 
@@ -990,13 +1015,14 @@ def beard_ink(gray, faces):
         if float(np.median(chin)) > float(np.median(cheek)) - 14:
             continue
         zone = np.zeros((h, w), np.uint8)
-        zone[max(0, my - int(0.10 * fh)): min(h, y1 + int(0.12 * fh)), max(0, x0 + int(0.06 * fw)): min(w, x1 - int(0.06 * fw))] = 1
-        dark = ((blur <= float(np.median(cheek)) - 16) & (zone > 0)).astype(np.uint8)
+        zone[max(0, my - int(0.16 * fh)): min(h, y1 + int(0.10 * fh)), max(0, x0 + int(0.04 * fw)): min(w, x1 - int(0.04 * fw))] = 1
+        dark = ((blur <= float(np.median(cheek)) - 14) & (zone > 0)).astype(np.uint8)
         mx = int((float(lm[0]) + float(rm[0])) / 2)
-        cv2.ellipse(dark, (mx, my), (max(8, int(0.34 * abs(float(rm[0] - lm[0])))), max(5, int(0.07 * fh))), 0, 0, 360, 0, -1)
-        dark = cv2.morphologyEx(dark, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15)), iterations=2)
-        sm = cv2.GaussianBlur(dark.astype(np.float32), (0, 0), 3.4)
-        dark = (sm >= 0.40).astype(np.uint8)
+        cv2.ellipse(dark, (mx, my), (max(8, int(0.36 * abs(float(rm[0] - lm[0])))), max(5, int(0.08 * fh))), 0, 0, 360, 0, -1)
+        dark = cv2.morphologyEx(dark, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (17, 17)), iterations=2)
+        dark = cv2.morphologyEx(dark, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
+        sm = cv2.GaussianBlur(dark.astype(np.float32), (0, 0), 2.8)
+        dark = (sm >= 0.42).astype(np.uint8)
         zone_ys, zone_xs = np.where(zone > 0)
         zw = int(zone_xs.max() - zone_xs.min() + 1) if zone_xs.size else 1
         zh = int(zone_ys.max() - zone_ys.min() + 1) if zone_ys.size else 1
@@ -1009,6 +1035,9 @@ def beard_ink(gray, faces):
             fill = area / float(max(1, bw * bh))
             # A filled search window becomes a rectangle. A real beard is rounder.
             if (bw > 0.92 * zw and bh > 0.92 * zh) and fill > 0.88:
+                continue
+            # Keep the photographed beard on the jaw, not a neck shadow blob.
+            if y > my + int(0.22 * fh) and bh < 0.18 * fh:
                 continue
             draw_smooth_outline(ink, (cv2.drawContours(np.zeros_like(dark), [cnt], -1, 1, -1)), max(40, int(0.012 * fw * fh)), 2)
         mx0 = max(0, mx - int(0.28 * fw))
@@ -1041,29 +1070,40 @@ def clothing_ink(bgr, person, faces):
     h, w = bgr.shape[:2]
     if person is None:
         return np.zeros((h, w), np.uint8)
-    small = cv2.resize(bgr, (max(8, w // 10), max(8, h // 10)), interpolation=cv2.INTER_AREA)
-    small = cv2.bilateralFilter(small, 11, 110, 110)
+    # Flatten hard enough that plaid, weave and pores disappear, while collars,
+    # pockets and large prints stay as closed regions.
+    small = cv2.resize(bgr, (max(8, w // 16), max(8, h // 16)), interpolation=cv2.INTER_AREA)
+    small = cv2.bilateralFilter(small, 13, 140, 140)
     try:
-        small = cv2.edgePreservingFilter(small, flags=1, sigma_s=70, sigma_r=0.62)
+        small = cv2.edgePreservingFilter(small, flags=1, sigma_s=80, sigma_r=0.70)
     except Exception:
         pass
-    small = cv2.pyrMeanShiftFiltering(small, 22, 54, maxLevel=1)
+    small = cv2.pyrMeanShiftFiltering(small, 28, 64, maxLevel=2)
     flat = cv2.resize(small, (w, h), interpolation=cv2.INTER_CUBIC)
-    labels = photo_ops._quantize_labels(flat, 4, person)
-    labels = photo_ops._smooth_labels(photo_ops._merge_small_labels(labels, max(420, int(0.018 * h * w))), 31)
+    labels = photo_ops._quantize_labels(flat, 3, person)
+    labels = photo_ops._smooth_labels(photo_ops._merge_small_labels(labels, max(900, int(0.028 * h * w))), 41)
     regions = photo_ops._region_ink(labels)
     face = face_ellipse((h, w), faces, 0.10)
     regions[face > 0] = 0
-    dens = cv2.boxFilter((regions > 0).astype(np.float32), -1, (35, 35))
-    regions[dens > 0.14] = 0
-    regions = remove_small(regions, 280, 70)
+    dens = cv2.boxFilter((regions > 0).astype(np.float32), -1, (41, 41))
+    regions[dens > 0.10] = 0
+    regions = remove_small(regions, 420, 90)
     gray = cv2.cvtColor(flat, cv2.COLOR_BGR2GRAY)
-    seams = cv2.Canny(cv2.GaussianBlur(gray, (0, 0), 4.2), 70, 160)
-    seams[person == 0] = 0
-    seams[face > 0] = 0
-    dens = cv2.boxFilter((seams > 0).astype(np.float32), -1, (29, 29))
-    seams[dens > 0.11] = 0
-    seams = remove_small(seams, 140, 64)
+    raw_gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    cloth_probe = (person > 0) & (face == 0)
+    if np.any(cloth_probe):
+        blur_g = cv2.GaussianBlur(raw_gray, (0, 0), 1.2)
+        high = cv2.absdiff(raw_gray, cv2.GaussianBlur(raw_gray, (0, 0), 4.5))
+        texture = float(np.median(high[cloth_probe]))
+        # Repeating cloth such as plaid is texture, not a printable region.
+        if texture >= 7.5:
+            regions[:] = 0
+            seams = cv2.Canny(cv2.GaussianBlur(gray, (0, 0), 3.6), 48, 120)
+            seams[person == 0] = 0
+            seams[face > 0] = 0
+            dens = cv2.boxFilter((seams > 0).astype(np.float32), -1, (31, 31))
+            seams[dens > 0.08] = 0
+            regions = remove_small(seams, 180, 70)
     # Neckline and collar: clothing that meets photographed skin.
     skin = skin_mask(bgr, faces)
     cloth = ((person > 0) & (skin == 0) & (face == 0)).astype(np.uint8)
@@ -1075,19 +1115,18 @@ def clothing_ink(bgr, person, faces):
         neck[min(h, chin + int(0.28 * h)) :] = 0
     neck = remove_small(neck, 40, 28)
     # Large high-contrast graphics such as a printed heart or race bib.
-    contrast = cv2.absdiff(gray, cv2.medianBlur(gray, 21))
-    graphics = ((contrast >= 28) & (cloth > 0)).astype(np.uint8)
-    graphics = cv2.morphologyEx(graphics, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
-    graphics = cv2.morphologyEx(graphics, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
+    contrast = cv2.absdiff(gray, cv2.medianBlur(gray, 31))
+    graphics = ((contrast >= 26) & (cloth > 0)).astype(np.uint8)
+    graphics = cv2.morphologyEx(graphics, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11)))
+    graphics = cv2.morphologyEx(graphics, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
     g_ink = np.zeros((h, w), np.uint8)
     n, cc, stats, _ = cv2.connectedComponentsWithStats(graphics, 8)
     for i in range(1, n):
         area = int(stats[i, cv2.CC_STAT_AREA])
-        if area < max(80, int(0.004 * h * w)) or area > 0.18 * h * w:
+        if area < max(120, int(0.006 * h * w)) or area > 0.18 * h * w:
             continue
         draw_smooth_outline(g_ink, (cc == i).astype(np.uint8), 40, 2)
-    ink = np.maximum(regions, seams)
-    ink = np.maximum(ink, neck)
+    ink = np.maximum(regions, neck)
     ink = np.maximum(ink, g_ink)
     return skeleton(ink) if ink.any() else ink
 
@@ -1122,7 +1161,17 @@ def closeup_person(bgr, faces):
             loose = np.maximum(loose, (dist <= 42).astype(np.uint8))
         zone = np.zeros((h, w), np.uint8)
         zone[0: min(h, y1 + int(0.08 * fh)), max(0, x0 - int(0.18 * fw)): min(w, x1 + int(0.18 * fw))] = 1
-        hair = ((gray <= 96) & (zone > 0) & (loose == 0)).astype(np.uint8)
+        le, re = face["lms"][0], face["lms"][1]
+        eye_y = int(min(float(le[1]), float(re[1])))
+        eye_dist = float(np.linalg.norm(re - le))
+        fy0 = max(0, eye_y - int(0.28 * eye_dist))
+        fy1 = max(fy0 + 2, eye_y - int(0.10 * eye_dist))
+        fx0 = max(0, int(min(float(le[0]), float(re[0])) + 0.12 * eye_dist))
+        fx1 = min(w, int(max(float(le[0]), float(re[0])) - 0.12 * eye_dist))
+        fore = gray[fy0:fy1, fx0:fx1]
+        ref = float(np.median(fore)) if fore.size else 120.0
+        hair_thr = min(150.0, max(42.0, ref - 12.0))
+        hair = ((gray <= hair_thr) & (zone > 0) & (loose == 0)).astype(np.uint8)
         hair = cv2.morphologyEx(hair, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (17, 17)), iterations=2)
         keep = ((loose > 0) | (hair > 0)).astype(np.uint8)
         keep[head == 0] = 0
@@ -1199,7 +1248,16 @@ def repair_person(bgr, faces, person):
         fw, fh = max(1, x1 - x0), max(1, y1 - y0)
         zone = np.zeros((h, w), np.uint8)
         zone[0: min(h, y1 + int(0.55 * fh)), max(0, x0 - int(0.78 * fw)): min(w, x1 + int(0.72 * fw))] = 1
-        hair = ((blur <= 108) & (zone > 0) & (skin == 0)).astype(np.uint8)
+        le, re = face["lms"][0], face["lms"][1]
+        eye_y = int(min(float(le[1]), float(re[1])))
+        eye_dist = float(np.linalg.norm(re - le))
+        fy0 = max(0, eye_y - int(0.28 * eye_dist))
+        fy1 = max(fy0 + 2, eye_y - int(0.10 * eye_dist))
+        fx0 = max(0, int(min(float(le[0]), float(re[0])) + 0.12 * eye_dist))
+        fx1 = min(w, int(max(float(le[0]), float(re[0])) - 0.12 * eye_dist))
+        fore = blur[fy0:fy1, fx0:fx1]
+        ref = float(np.median(fore)) if fore.size else 120.0
+        hair = ((blur <= min(150.0, max(48.0, ref - 10.0))) & (zone > 0) & (skin == 0)).astype(np.uint8)
         hair = cv2.morphologyEx(hair, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15)))
         touch = cv2.dilate(person, np.ones((21, 21), np.uint8))
         hair[touch == 0] = 0
