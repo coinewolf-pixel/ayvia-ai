@@ -1,0 +1,1356 @@
+"""Photo-to-coloring line art that keeps real facial contours.
+
+CPU only. Uses the YuNet landmarks already bundled with photo_ops.
+Faces are traced from the photograph: eyelids, brows, nose and lips stay
+where they are in the picture. Clothing texture is flattened so plaid and
+pores do not become noise.
+"""
+from __future__ import annotations
+
+import cv2
+import numpy as np
+
+import photo_ops
+
+
+def guided_filter(guide, src, radius, eps):
+    r = max(1, int(radius))
+    k = (2 * r + 1, 2 * r + 1)
+    mean_i = cv2.boxFilter(guide, cv2.CV_32F, k)
+    mean_p = cv2.boxFilter(src, cv2.CV_32F, k)
+    corr_i = cv2.boxFilter(guide * guide, cv2.CV_32F, k)
+    corr_ip = cv2.boxFilter(guide * src, cv2.CV_32F, k)
+    var_i = corr_i - mean_i * mean_i
+    cov_ip = corr_ip - mean_i * mean_p
+    a = cov_ip / (var_i + eps)
+    b = mean_p - a * mean_i
+    return cv2.boxFilter(a, cv2.CV_32F, k) * guide + cv2.boxFilter(b, cv2.CV_32F, k)
+
+
+def remove_small(ink, min_area, min_span=0):
+    n, cc, stats, _ = cv2.connectedComponentsWithStats((ink > 0).astype(np.uint8), 8)
+    out = np.zeros_like(ink)
+    for i in range(1, n):
+        area = int(stats[i, cv2.CC_STAT_AREA])
+        span = max(int(stats[i, cv2.CC_STAT_WIDTH]), int(stats[i, cv2.CC_STAT_HEIGHT]))
+        if area >= min_area and span >= min_span:
+            out[cc == i] = 1
+    return out
+
+
+def drop_compact(ink, max_area, max_span):
+    n, cc, stats, _ = cv2.connectedComponentsWithStats((ink > 0).astype(np.uint8), 8)
+    out = ink.copy()
+    for i in range(1, n):
+        area = int(stats[i, cv2.CC_STAT_AREA])
+        span = max(int(stats[i, cv2.CC_STAT_WIDTH]), int(stats[i, cv2.CC_STAT_HEIGHT]))
+        if area <= max_area and span <= max_span:
+            out[cc == i] = 0
+    return out
+
+
+def skeleton(ink):
+    img = (ink > 0).astype(np.uint8)
+    skel = np.zeros_like(img)
+    element = cv2.getStructuringElement(cv2.MORPH_CROSS, (3, 3))
+    guard = 0
+    while guard < 40:
+        eroded = cv2.erode(img, element)
+        opened = cv2.dilate(eroded, element)
+        skel = np.maximum(skel, cv2.subtract(img, opened))
+        img = eroded
+        guard += 1
+        if cv2.countNonZero(img) == 0:
+            break
+    return skel
+
+
+def xdog(gray, sigma, k, tau, eps, phi, cut=0.32):
+    g = gray.astype(np.float32) / 255.0
+    g1 = cv2.GaussianBlur(g, (0, 0), sigma)
+    g2 = cv2.GaussianBlur(g, (0, 0), sigma * k)
+    dog = g1 - tau * g2
+    soft = np.where(dog >= eps, 1.0, 1.0 + np.tanh(phi * (dog - eps)))
+    return (soft < cut).astype(np.uint8)
+
+
+def face_ellipse(shape, faces, grow=0.06):
+    h, w = shape
+    m = np.zeros((h, w), np.uint8)
+    for face in faces:
+        x0, y0, x1, y1 = face["box"]
+        fw, fh = max(1, x1 - x0), max(1, y1 - y0)
+        cv2.ellipse(
+            m,
+            ((x0 + x1) // 2, int(y0 + 0.52 * fh)),
+            (max(8, int((0.50 + grow) * fw)), max(8, int((0.60 + grow) * fh))),
+            0, 0, 360, 1, -1,
+        )
+    return m
+
+
+def eye_band(shape, faces):
+    h, w = shape
+    m = np.zeros((h, w), np.uint8)
+    for face in faces:
+        le, re = face["lms"][0], face["lms"][1]
+        eye_dist = float(np.linalg.norm(re - le))
+        for eye in (le, re):
+            cx, cy = int(round(float(eye[0]))), int(round(float(eye[1])))
+            cv2.ellipse(
+                m,
+                (cx, cy - int(0.04 * eye_dist)),
+                (max(10, int(0.50 * eye_dist)), max(8, int(0.32 * eye_dist))),
+                0, 0, 360, 1, -1,
+            )
+    return m
+
+
+def prep_gray(bgr, face=False):
+    # Face path stays closer to the photo so nose, lids and lips survive.
+    x = cv2.bilateralFilter(bgr, 9, 26 if face else 56, 26 if face else 56)
+    try:
+        x = cv2.edgePreservingFilter(x, flags=1, sigma_s=22 if face else 54, sigma_r=0.16 if face else 0.38)
+    except Exception:
+        pass
+    x = cv2.bilateralFilter(x, 7, 18 if face else 36, 18 if face else 36)
+    gray = cv2.cvtColor(x, cv2.COLOR_BGR2GRAY)
+    if face:
+        gray = cv2.createCLAHE(clipLimit=1.28, tileGridSize=(8, 8)).apply(gray)
+    g = gray.astype(np.float32) / 255.0
+    gray = np.clip(guided_filter(g, g, 4 if face else 10, 0.006 if face else 0.016) * 255.0, 0, 255).astype(np.uint8)
+    return x, gray
+
+
+def smooth_face(bgr):
+    x = cv2.bilateralFilter(bgr, 11, 32, 32)
+    try:
+        x = cv2.edgePreservingFilter(x, flags=1, sigma_s=26, sigma_r=0.18)
+    except Exception:
+        pass
+    x = cv2.bilateralFilter(x, 9, 18, 18)
+    gray = cv2.cvtColor(x, cv2.COLOR_BGR2GRAY)
+    gray = cv2.createCLAHE(clipLimit=1.18, tileGridSize=(8, 8)).apply(gray)
+    g = gray.astype(np.float32) / 255.0
+    gray = np.clip(guided_filter(g, g, 5, 0.006) * 255.0, 0, 255).astype(np.uint8)
+    return x, gray
+
+
+def skin_mask(bgr, faces):
+    ycrcb = cv2.cvtColor(bgr, cv2.COLOR_BGR2YCrCb)
+    h, w = bgr.shape[:2]
+    samples = []
+    for face in faces:
+        x0, y0, x1, y1 = face["box"]
+        fw, fh = max(1, x1 - x0), max(1, y1 - y0)
+        roi = ycrcb[max(0, y0 + int(0.28 * fh)): min(h, y0 + int(0.62 * fh)),
+                    max(0, x0 + int(0.22 * fw)): min(w, x1 - int(0.22 * fw))]
+        if roi.size:
+            samples.append(roi.reshape(-1, 3))
+    if not samples:
+        return np.zeros((h, w), np.uint8)
+    med = np.median(np.concatenate(samples, axis=0), axis=0)
+    dist = np.abs(ycrcb[:, :, 1].astype(np.int16) - int(med[1])) + np.abs(ycrcb[:, :, 2].astype(np.int16) - int(med[2]))
+    mask = (dist <= 32).astype(np.uint8)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (13, 13)))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
+    return mask
+
+
+def grabcut_with_torso(bgr, faces):
+    h, w = bgr.shape[:2]
+    scale = min(1.0, 480 / float(max(h, w)))
+    small = bgr if scale == 1.0 else cv2.resize(bgr, (max(8, int(w * scale)), max(8, int(h * scale))), interpolation=cv2.INTER_AREA)
+    sh, sw = small.shape[:2]
+    mask = np.full((sh, sw), cv2.GC_PR_BGD, np.uint8)
+    band = max(3, min(sh, sw) // 30)
+    mask[:band] = cv2.GC_BGD
+    mask[-band:] = cv2.GC_BGD
+    mask[:, :band] = cv2.GC_BGD
+    mask[:, -band:] = cv2.GC_BGD
+    for face in faces:
+        x0, y0, x1, y1 = face["box"]
+        sx0, sy0, sx1, sy1 = int(x0 * scale), int(y0 * scale), int(x1 * scale), int(y1 * scale)
+        fw, fh = max(1, sx1 - sx0), max(1, sy1 - sy0)
+        cv2.ellipse(mask, ((sx0 + sx1) // 2, (sy0 + sy1) // 2), (max(4, int(fw * 0.48)), max(4, int(fh * 0.55))), 0, 0, 360, int(cv2.GC_FGD), -1)
+        cv2.rectangle(
+            mask,
+            (max(band + 1, sx0 - int(1.20 * fw)), min(sh - band - 2, sy1 - int(0.04 * fh))),
+            (min(sw - band - 2, sx1 + int(1.20 * fw)), sh - band - 2),
+            int(cv2.GC_PR_FGD),
+            -1,
+        )
+        for px, py in (
+            (sx0 - int(0.28 * fw), min(sh - band - 3, sy1 + int(0.30 * fh))),
+            (sx1 + int(0.28 * fw), min(sh - band - 3, sy1 + int(0.30 * fh))),
+            ((sx0 + sx1) // 2, min(sh - band - 3, sy1 + int(0.20 * fh))),
+            (sx0 + int(0.10 * fw), min(sh - band - 3, sy1 + int(0.55 * fh))),
+            (sx1 - int(0.10 * fw), min(sh - band - 3, sy1 + int(0.55 * fh))),
+            (sx0 - int(0.55 * fw), min(sh - band - 3, sy1 + int(0.90 * fh))),
+            (sx1 + int(0.55 * fw), min(sh - band - 3, sy1 + int(0.90 * fh))),
+        ):
+            if band < px < sw - band and band < py < sh - band:
+                cv2.circle(mask, (int(px), int(py)), max(3, fw // 12), int(cv2.GC_FGD), -1)
+    bgd = np.zeros((1, 65), np.float64)
+    fgd = np.zeros((1, 65), np.float64)
+    rect = (band + 1, band + 1, max(8, sw - 2 * band - 2), max(8, sh - 2 * band - 2))
+    try:
+        cv2.grabCut(small, mask, rect, bgd, fgd, 5, cv2.GC_INIT_WITH_MASK)
+    except Exception:
+        return None
+    keep_s = np.where((mask == cv2.GC_FGD) | (mask == cv2.GC_PR_FGD), 1, 0).astype(np.uint8)
+    keep_s = cv2.morphologyEx(keep_s, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)), iterations=2)
+    keep = cv2.resize(photo_ops._fill_holes(keep_s), (w, h), interpolation=cv2.INTER_NEAREST)
+    return photo_ops._largest_component(keep)
+
+
+def _smooth_poly(pts, k=4):
+    if len(pts) < 3:
+        return np.array(pts, np.int32)
+    arr = np.array(pts, np.float32)
+    sm = arr.copy()
+    for i in range(len(arr)):
+        sl = arr[max(0, i - k): min(len(arr), i + k + 1)]
+        sm[i, 1] = float(np.median(sl[:, 1]))
+    return sm.astype(np.int32)
+
+
+def _draw_curve(ink, pts, x0, y0, k=4):
+    if len(pts) < 6:
+        return
+    poly = _smooth_poly(pts, k)
+    poly[:, 0] += x0
+    poly[:, 1] += y0
+    cv2.polylines(ink, [poly], False, 1, 1, lineType=cv2.LINE_8)
+
+
+def _iris_ink(bgr, faces):
+    """Trace the photographed iris as a closed contour, not a stamp."""
+    h, w = bgr.shape[:2]
+    ink = np.zeros((h, w), np.uint8)
+    gray = cv2.cvtColor(cv2.bilateralFilter(bgr, 7, 18, 18), cv2.COLOR_BGR2GRAY)
+    blur = cv2.GaussianBlur(gray, (0, 0), 1.0)
+    for face in faces:
+        le, re = face["lms"][0], face["lms"][1]
+        eye_dist = float(np.linalg.norm(re - le))
+        for eye in (le, re):
+            cx, cy = int(round(float(eye[0]))), int(round(float(eye[1])))
+            rw = max(8, int(0.22 * eye_dist))
+            rh = max(6, int(0.16 * eye_dist))
+            x0, x1 = max(0, cx - rw), min(w, cx + rw)
+            y0, y1 = max(0, cy - rh), min(h, cy + rh)
+            roi = blur[y0:y1, x0:x1]
+            if roi.size < 16:
+                continue
+            thr = int(np.percentile(roi, 28))
+            dark = (roi <= max(16, thr)).astype(np.uint8)
+            dark = cv2.morphologyEx(dark, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+            dark = cv2.morphologyEx(dark, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
+            n, cc, stats, cents = cv2.connectedComponentsWithStats(dark, 8)
+            best = None
+            lx, ly = cx - x0, cy - y0
+            for i in range(1, n):
+                area = int(stats[i, cv2.CC_STAT_AREA])
+                ww, hh = int(stats[i, cv2.CC_STAT_WIDTH]), int(stats[i, cv2.CC_STAT_HEIGHT])
+                if area < 6 or area > 0.62 * roi.size:
+                    continue
+                if max(ww, hh) / max(1, min(ww, hh)) > 2.2:
+                    continue
+                dist = ((float(cents[i][0]) - lx) ** 2 + (float(cents[i][1]) - ly) ** 2) ** 0.5
+                if dist > 0.22 * eye_dist:
+                    continue
+                score = area - 6.0 * dist
+                if best is None or score > best[0]:
+                    best = (score, i)
+            if best is None:
+                continue
+            blob = (cc == best[1]).astype(np.uint8)
+            contours, _ = cv2.findContours(blob * 255, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+            if not contours:
+                continue
+            cnt = max(contours, key=cv2.contourArea) + np.array([[[x0, y0]]])
+            if len(cnt) >= 5:
+                (ex, ey), (aw, ah), ang = cv2.fitEllipse(cnt)
+                if 3 <= max(aw, ah) <= 0.40 * eye_dist:
+                    cv2.ellipse(
+                        ink,
+                        (int(round(ex)), int(round(ey))),
+                        (max(2, int(round(aw / 2))), max(2, int(round(ah / 2)))),
+                        ang, 0, 360, 1, 1, cv2.LINE_8,
+                    )
+            else:
+                cv2.drawContours(ink, [cnt], -1, 1, 1)
+    return ink
+
+
+def _drop_roi_borders(ink, band):
+    """Drop mouth edges that merely retrace the search ellipse."""
+    if ink is None or not ink.any():
+        return ink
+    border = cv2.morphologyEx(band, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8))
+    border = cv2.dilate(border, np.ones((3, 3), np.uint8))
+    out = ink.copy()
+    n, cc, stats, _ = cv2.connectedComponentsWithStats((out > 0).astype(np.uint8), 8)
+    for i in range(1, n):
+        comp = cc == i
+        area = int(stats[i, cv2.CC_STAT_AREA])
+        if area <= 0:
+            continue
+        if np.count_nonzero(comp & (border > 0)) > 0.55 * area:
+            out[comp] = 0
+    return out
+
+
+def _outline_blobs(mask):
+    out = np.zeros_like(mask)
+    n, cc, stats, _ = cv2.connectedComponentsWithStats((mask > 0).astype(np.uint8), 8)
+    for i in range(1, n):
+        area = int(stats[i, cv2.CC_STAT_AREA])
+        ww = int(stats[i, cv2.CC_STAT_WIDTH])
+        hh = int(stats[i, cv2.CC_STAT_HEIGHT])
+        comp = (cc == i).astype(np.uint8)
+        fill = area / float(max(1, ww * hh))
+        if fill > 0.38 and area > 28:
+            contours, _ = cv2.findContours(comp * 255, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+            cv2.drawContours(out, contours, -1, 1, 1)
+        else:
+            out[comp > 0] = 1
+    return out
+
+
+def _drop_lash_ticks(eye, faces):
+    n, cc, stats, _ = cv2.connectedComponentsWithStats((eye > 0).astype(np.uint8), 8)
+    out = np.zeros_like(eye)
+    min_span = 12
+    for face in faces:
+        eye_dist = float(np.linalg.norm(face["lms"][1] - face["lms"][0]))
+        min_span = max(min_span, int(0.12 * eye_dist))
+    for i in range(1, n):
+        ww = int(stats[i, cv2.CC_STAT_WIDTH])
+        hh = int(stats[i, cv2.CC_STAT_HEIGHT])
+        if hh > ww * 1.25 and max(ww, hh) < min_span:
+            continue
+        if max(ww, hh) < 7:
+            continue
+        out[cc == i] = 1
+    return out
+
+
+def _lid_envelopes(eye_ink, faces):
+    """Turn photographed eye edges into smooth upper and lower lid curves."""
+    h, w = eye_ink.shape
+    ink = np.zeros((h, w), np.uint8)
+    closed = cv2.morphologyEx(eye_ink, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 3)))
+    for face in faces:
+        le, re = face["lms"][0], face["lms"][1]
+        eye_dist = float(np.linalg.norm(re - le))
+        for eye in (le, re):
+            cx, cy = int(round(float(eye[0]))), int(round(float(eye[1])))
+            rw = max(10, int(0.46 * eye_dist))
+            rh = max(7, int(0.24 * eye_dist))
+            x0, x1 = max(0, cx - rw), min(w, cx + rw)
+            y0, y1 = max(0, cy - rh), min(h, cy + rh)
+            roi = closed[y0:y1, x0:x1]
+            upper, lower = [], []
+            max_span = max(6, int(0.30 * eye_dist))
+            mid = cy - y0
+            for xv in range(roi.shape[1]):
+                ys = np.where(roi[:, xv] > 0)[0]
+                if ys.size < 1:
+                    continue
+                near = ys[np.abs(ys - mid) <= max_span]
+                if near.size == 0:
+                    continue
+                upper.append([xv, int(near.min())])
+                if int(near.max()) > int(near.min()):
+                    lower.append([xv, int(near.max())])
+            if len(upper) >= 7:
+                _draw_curve(ink, upper, x0, y0, 5)
+            if len(lower) >= 7:
+                _draw_curve(ink, lower, x0, y0, 5)
+            if len(upper) >= 7 and len(lower) >= 7:
+                cv2.line(ink, (x0 + upper[0][0], y0 + upper[0][1]), (x0 + lower[0][0], y0 + lower[0][1]), 1, 1)
+                cv2.line(ink, (x0 + upper[-1][0], y0 + upper[-1][1]), (x0 + lower[-1][0], y0 + lower[-1][1]), 1, 1)
+            elif len(upper) < 7:
+                ink[y0:y1, x0:x1] = np.maximum(ink[y0:y1, x0:x1], roi)
+    return ink
+
+
+def lid_ink(bgr, gray, faces):
+    """Photo eyelids from smoothed edges, cleaned into printable lid curves."""
+    h, w = gray.shape
+    edges = xdog(gray, 0.78, 1.6, 0.982, -0.010, 16.0, 0.30)
+    canny = (cv2.Canny(cv2.GaussianBlur(gray, (0, 0), 0.85), 22, 64) > 0).astype(np.uint8)
+    edges = np.maximum(edges, canny)
+    eyes = eye_band((h, w), faces)
+    eye = edges.copy()
+    eye[eyes == 0] = 0
+    eye = cv2.morphologyEx(eye, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 3)))
+    eye = _outline_blobs(eye)
+    eye = _drop_lash_ticks(eye, faces)
+    ink = _lid_envelopes(eye, faces)
+    ink = np.maximum(ink, _iris_ink(bgr, faces))
+    return ink
+
+
+def brow_ink(bgr, faces):
+    """Trace each photographed brow as a smoothed closed ridge."""
+    h, w = bgr.shape[:2]
+    ink = np.zeros((h, w), np.uint8)
+    gray = cv2.cvtColor(cv2.bilateralFilter(bgr, 7, 24, 24), cv2.COLOR_BGR2GRAY)
+    blur = cv2.GaussianBlur(gray, (0, 0), 1.3)
+    for face in faces:
+        le, re = face["lms"][0], face["lms"][1]
+        eye_dist = float(np.linalg.norm(re - le))
+        for eye in (le, re):
+            cx, cy = int(round(float(eye[0]))), int(round(float(eye[1])))
+            y0, y1 = max(0, cy - int(0.40 * eye_dist)), max(1, cy - int(0.08 * eye_dist))
+            x0, x1 = max(0, cx - int(0.46 * eye_dist)), min(w, cx + int(0.46 * eye_dist))
+            roi = blur[y0:y1, x0:x1]
+            if roi.size < 24:
+                continue
+            thr = int(np.percentile(roi, 42))
+            dark = (roi <= max(22, thr)).astype(np.uint8)
+            dark = cv2.morphologyEx(dark, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (13, 3)), iterations=1)
+            dark = cv2.morphologyEx(dark, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 2)))
+            n, cc, stats, _ = cv2.connectedComponentsWithStats(dark, 8)
+            best = None
+            for i in range(1, n):
+                area = int(stats[i, cv2.CC_STAT_AREA])
+                ww, hh = int(stats[i, cv2.CC_STAT_WIDTH]), int(stats[i, cv2.CC_STAT_HEIGHT])
+                if area < 18 or ww < 0.28 * eye_dist or hh > 0.28 * eye_dist:
+                    continue
+                if best is None or area > best[0]:
+                    best = (area, i)
+            if best is None:
+                continue
+            blob = (cc == best[1]).astype(np.uint8)
+            upper, lower = [], []
+            for xv in np.where(blob.any(axis=0))[0]:
+                ys = np.where(blob[:, xv] > 0)[0]
+                if ys.size:
+                    upper.append([int(xv), int(ys.min())])
+                    lower.append([int(xv), int(ys.max())])
+            _draw_curve(ink, upper, x0, y0, 5)
+            if len(lower) >= 6:
+                _draw_curve(ink, lower, x0, y0, 5)
+            if len(upper) >= 6 and len(lower) >= 6:
+                cv2.line(ink, (x0 + upper[0][0], y0 + upper[0][1]), (x0 + lower[0][0], y0 + lower[0][1]), 1, 1)
+                cv2.line(ink, (x0 + upper[-1][0], y0 + upper[-1][1]), (x0 + lower[-1][0], y0 + lower[-1][1]), 1, 1)
+    return ink
+
+
+def nose_ink(gray, faces):
+    h, w = gray.shape
+    ink = np.zeros((h, w), np.uint8)
+    blur = cv2.GaussianBlur(gray, (0, 0), 1.15)
+    fine = (cv2.Canny(blur, 16, 48) > 0).astype(np.uint8)
+    xdog_e = xdog(gray, 0.70, 1.6, 0.980, -0.012, 18.0, 0.28)
+    edges = np.maximum(fine, xdog_e)
+    for face in faces:
+        le, re = face["lms"][0], face["lms"][1]
+        eye_dist = float(np.linalg.norm(re - le))
+        nx, ny = face["lms"][2]
+        fh = max(8, face["box"][3] - face["box"][1])
+        band = np.zeros((h, w), np.uint8)
+        cv2.ellipse(
+            band,
+            (int(nx), int(ny) + int(0.02 * fh)),
+            (max(8, int(0.28 * eye_dist)), max(8, int(0.20 * fh))),
+            0, 0, 360, 1, -1,
+        )
+        local = edges.copy()
+        local[band == 0] = 0
+        local = _drop_roi_borders(local, band)
+        local = cv2.morphologyEx(local, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+        local = remove_small(local, 8, 8)
+        ink = np.maximum(ink, local)
+        y0, y1 = max(0, int(ny) - int(0.02 * fh)), min(h, int(ny) + int(0.12 * fh))
+        x0, x1 = max(0, int(nx) - int(0.24 * eye_dist)), min(w, int(nx) + int(0.24 * eye_dist))
+        roi = blur[y0:y1, x0:x1]
+        if roi.size < 16:
+            continue
+        dark = (roi <= int(np.percentile(roi, 24))).astype(np.uint8)
+        dark = cv2.morphologyEx(dark, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
+        contours, _ = cv2.findContours(dark * 255, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        for cnt in contours:
+            area = abs(cv2.contourArea(cnt))
+            if area < 5 or area > 0.05 * eye_dist * eye_dist:
+                continue
+            x, y, bw, bh = cv2.boundingRect(cnt)
+            if bw > 0.28 * eye_dist or bh > 0.12 * fh:
+                continue
+            cnt = cnt + np.array([[[x0, y0]]])
+            cv2.drawContours(ink, [cnt], -1, 1, 1)
+    return ink
+
+
+def lip_contour(bgr, gray, faces):
+    h, w = gray.shape
+    ink = np.zeros((h, w), np.uint8)
+    lab = cv2.cvtColor(cv2.bilateralFilter(bgr, 7, 24, 24), cv2.COLOR_BGR2LAB)
+    for face in faces:
+        x0, y0, x1, y1 = face["box"]
+        fw, fh = max(1, x1 - x0), max(1, y1 - y0)
+        lm, rm = face["lms"][3], face["lms"][4]
+        mx = int((float(lm[0]) + float(rm[0])) / 2)
+        my = int((float(lm[1]) + float(rm[1])) / 2)
+        mw = max(10, int(abs(float(rm[0]) - float(lm[0]))))
+        band = np.zeros((h, w), np.uint8)
+        cv2.ellipse(band, (mx, my), (int(0.58 * mw), max(7, int(0.13 * fh))), 0, 0, 360, 1, -1)
+        inner = np.zeros((h, w), np.uint8)
+        cv2.ellipse(inner, (mx, my), (int(0.50 * mw), max(5, int(0.10 * fh))), 0, 0, 360, 1, -1)
+        a = lab[:, :, 1]
+        avals = a[band > 0]
+        gvals = gray[band > 0]
+        if avals.size < 20:
+            continue
+        lips = (((a >= int(np.percentile(avals, 62))) | (gray <= int(np.percentile(gvals, 34)))) & (inner > 0)).astype(np.uint8)
+        lips = cv2.morphologyEx(lips, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 5)), iterations=2)
+        lips = cv2.morphologyEx(lips, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
+        contours, _ = cv2.findContours(lips * 255, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        if not contours:
+            continue
+        cnt = max(contours, key=cv2.contourArea)
+        area = abs(cv2.contourArea(cnt))
+        x, y, bw, bh = cv2.boundingRect(cnt)
+        if area < 0.012 * fw * fh or bw < 0.28 * mw or bh > 0.22 * fh or bw / max(1, bh) < 1.35:
+            continue
+        if area > 0.72 * float(np.count_nonzero(inner)):
+            continue
+        peri = cv2.arcLength(cnt, True)
+        approx = cv2.approxPolyDP(cnt, max(1.0, 0.004 * peri), True)
+        cv2.polylines(ink, [approx], True, 1, 1, lineType=cv2.LINE_8)
+        teeth = ((gray >= int(np.percentile(gvals, 78))) & (lips > 0)).astype(np.uint8)
+        if teeth.sum() > 10:
+            tcontours, _ = cv2.findContours(teeth * 255, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+            for tc in tcontours:
+                if abs(cv2.contourArea(tc)) < 0.004 * fw * fh:
+                    continue
+                tperi = cv2.arcLength(tc, True)
+                cv2.polylines(ink, [cv2.approxPolyDP(tc, max(1.0, 0.01 * tperi), True)], True, 1, 1, lineType=cv2.LINE_8)
+    return ink
+
+
+def mouth_ink(bgr, gray, faces):
+    h, w = gray.shape
+    ink = lip_contour(bgr, gray, faces)
+    fine = (cv2.Canny(cv2.GaussianBlur(gray, (0, 0), 0.8), 16, 50) > 0).astype(np.uint8)
+    xdog_e = xdog(gray, 0.68, 1.6, 0.978, -0.012, 18.0, 0.28)
+    edges = np.maximum(fine, xdog_e)
+    mouths = np.zeros((h, w), np.uint8)
+    for face in faces:
+        lm, rm = face["lms"][3], face["lms"][4]
+        mx = int((float(lm[0]) + float(rm[0])) / 2)
+        my = int((float(lm[1]) + float(rm[1])) / 2)
+        mw = max(10, int(abs(float(rm[0]) - float(lm[0]))))
+        fh = max(8, face["box"][3] - face["box"][1])
+        cv2.ellipse(mouths, (mx, my), (int(0.62 * mw), max(8, int(0.14 * fh))), 0, 0, 360, 1, -1)
+    local = edges.copy()
+    local[mouths == 0] = 0
+    local = _drop_roi_borders(local, mouths)
+    local = cv2.morphologyEx(local, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 3)))
+    local = remove_small(local, 8, 8)
+    if int(ink.sum()) < 12:
+        ink = np.maximum(ink, local)
+    else:
+        # Keep the photographed mouth opening even when the lip contour is present.
+        ink = np.maximum(ink, local)
+    return ink
+
+
+def face_planes(gray, faces):
+    """Soft facial planes after pores are gone: cheek hollows and nose shadow."""
+    h, w = gray.shape
+    edges = xdog(gray, 0.92, 1.6, 0.986, -0.007, 14.0, 0.34)
+    canny = (cv2.Canny(cv2.GaussianBlur(gray, (0, 0), 1.15), 34, 90) > 0).astype(np.uint8)
+    edges = np.maximum(edges, canny)
+    fm = face_ellipse((h, w), faces, 0.04)
+    edges[fm == 0] = 0
+    eyes = eye_band((h, w), faces)
+    brows = np.zeros((h, w), np.uint8)
+    mouths = np.zeros((h, w), np.uint8)
+    noses = np.zeros((h, w), np.uint8)
+    for face in faces:
+        le, re = face["lms"][0], face["lms"][1]
+        eye_dist = float(np.linalg.norm(re - le))
+        for eye in (le, re):
+            cx, cy = int(round(float(eye[0]))), int(round(float(eye[1])))
+            cv2.ellipse(brows, (cx, cy - int(0.22 * eye_dist)), (max(10, int(0.50 * eye_dist)), max(6, int(0.16 * eye_dist))), 0, 0, 360, 1, -1)
+        nx, ny = face["lms"][2]
+        fh = max(8, face["box"][3] - face["box"][1])
+        cv2.ellipse(noses, (int(nx), int(ny) + int(0.04 * fh)), (max(8, int(0.26 * eye_dist)), max(8, int(0.18 * fh))), 0, 0, 360, 1, -1)
+        lm, rm = face["lms"][3], face["lms"][4]
+        mx = int((float(lm[0]) + float(rm[0])) / 2)
+        my = int((float(lm[1]) + float(rm[1])) / 2)
+        mw = max(10, int(abs(float(rm[0]) - float(lm[0]))))
+        cv2.ellipse(mouths, (mx, my), (int(0.68 * mw), max(8, int(0.15 * fh))), 0, 0, 360, 1, -1)
+    keep = np.maximum(np.maximum(eyes, brows), np.maximum(noses, mouths))
+    dens = cv2.boxFilter(edges.astype(np.float32), -1, (9, 9))
+    edges[(dens > 0.18) & (keep == 0)] = 0
+    edges[eyes > 0] = 0
+    edges[brows > 0] = 0
+    edges[noses > 0] = 0
+    edges[mouths > 0] = 0
+    edges = drop_compact(edges, 12, 6)
+    edges = remove_small(edges, 12, 10)
+    return edges
+
+
+def feature_masks(shape, faces):
+    """Eyes, brows, nose and mouth boxes. These get a finer edge threshold."""
+    h, w = shape
+    eyes = eye_band((h, w), faces)
+    brows = np.zeros((h, w), np.uint8)
+    noses = np.zeros((h, w), np.uint8)
+    mouths = np.zeros((h, w), np.uint8)
+    zone = face_ellipse((h, w), faces, 0.10)
+    for face in faces:
+        le, re = face["lms"][0], face["lms"][1]
+        eye_dist = float(np.linalg.norm(re - le))
+        fh = max(8, face["box"][3] - face["box"][1])
+        for eye in (le, re):
+            cx, cy = int(round(float(eye[0]))), int(round(float(eye[1])))
+            cv2.ellipse(
+                brows,
+                (cx, cy - int(0.20 * eye_dist)),
+                (max(10, int(0.52 * eye_dist)), max(6, int(0.18 * eye_dist))),
+                0, 0, 360, 1, -1,
+            )
+        nx, ny = face["lms"][2]
+        cv2.ellipse(
+            noses,
+            (int(nx), int(ny) + int(0.02 * fh)),
+            (max(8, int(0.30 * eye_dist)), max(8, int(0.20 * fh))),
+            0, 0, 360, 1, -1,
+        )
+        lm, rm = face["lms"][3], face["lms"][4]
+        mx = int((float(lm[0]) + float(rm[0])) / 2)
+        my = int((float(lm[1]) + float(rm[1])) / 2)
+        mw = max(10, int(abs(float(rm[0]) - float(lm[0]))))
+        cv2.ellipse(mouths, (mx, my), (int(0.72 * mw), max(8, int(0.18 * fh))), 0, 0, 360, 1, -1)
+    return eyes, brows, noses, mouths, zone
+
+
+def outline_thick(ink, max_radius=2.6):
+    """Turn filled blobs into outlines. Compact pupils stay filled."""
+    src = (ink > 0).astype(np.uint8)
+    n, cc, stats, _ = cv2.connectedComponentsWithStats(src, 8)
+    out = np.zeros_like(src)
+    for i in range(1, n):
+        comp = (cc == i).astype(np.uint8)
+        dist = cv2.distanceTransform(comp, cv2.DIST_L2, 3)
+        area = int(stats[i, cv2.CC_STAT_AREA])
+        span = max(int(stats[i, cv2.CC_STAT_WIDTH]), int(stats[i, cv2.CC_STAT_HEIGHT]))
+        if float(dist.max()) > max_radius and not (area <= 90 and span <= 16):
+            edge = cv2.morphologyEx(comp, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8))
+            out[edge > 0] = 1
+        else:
+            out[comp > 0] = 1
+    return out
+
+
+def face_gray(bgr):
+    """Edge-preserving face gray. Pores and highlights drop; lids and lips stay."""
+    x = cv2.bilateralFilter(bgr, 11, 40, 40)
+    try:
+        x = cv2.edgePreservingFilter(x, flags=1, sigma_s=28, sigma_r=0.22)
+    except Exception:
+        pass
+    x = cv2.bilateralFilter(x, 9, 22, 22)
+    gray = cv2.cvtColor(x, cv2.COLOR_BGR2GRAY)
+    gray = cv2.createCLAHE(clipLimit=1.22, tileGridSize=(8, 8)).apply(gray)
+    g = gray.astype(np.float32) / 255.0
+    return np.clip(guided_filter(g, g, 4, 0.0035) * 255, 0, 255).astype(np.uint8)
+
+
+def keep_long(ink, min_span):
+    n, cc, stats, _ = cv2.connectedComponentsWithStats((ink > 0).astype(np.uint8), 8)
+    out = np.zeros_like(ink)
+    for i in range(1, n):
+        span = max(int(stats[i, cv2.CC_STAT_WIDTH]), int(stats[i, cv2.CC_STAT_HEIGHT]))
+        if span >= min_span:
+            out[cc == i] = 1
+    return out
+
+
+def smooth_lines(ink, sigma=0.8):
+    if ink is None or not ink.any():
+        return ink
+    thick = cv2.dilate(ink, np.ones((3, 3), np.uint8))
+    blur = cv2.GaussianBlur(thick.astype(np.float32), (0, 0), sigma)
+    return skeleton((blur >= 0.38).astype(np.uint8))
+
+
+def drop_short_ticks(ink, faces, min_frac=0.08):
+    n, cc, stats, _ = cv2.connectedComponentsWithStats((ink > 0).astype(np.uint8), 8)
+    out = np.zeros_like(ink)
+    min_span = 8
+    for face in faces:
+        eye_dist = float(np.linalg.norm(face["lms"][1] - face["lms"][0]))
+        min_span = max(min_span, int(min_frac * eye_dist))
+    for i in range(1, n):
+        ww = int(stats[i, cv2.CC_STAT_WIDTH])
+        hh = int(stats[i, cv2.CC_STAT_HEIGHT])
+        if max(ww, hh) < min_span and min(ww, hh) <= 4:
+            continue
+        out[cc == i] = 1
+    return out
+
+
+def face_edges(bgr, faces):
+    h, w = bgr.shape[:2]
+    gray = face_gray(bgr)
+    fw = 80
+    dark = False
+    for face in faces:
+        x0, y0, x1, y1 = face["box"]
+        fw = max(fw, int(x1 - x0))
+        roi = gray[max(0, y0):min(h, y1), max(0, x0):min(w, x1)]
+        if roi.size and float(np.median(roi)) < 108:
+            dark = True
+    if dark:
+        gray = cv2.createCLAHE(clipLimit=2.1, tileGridSize=(8, 8)).apply(gray)
+        gray = cv2.bilateralFilter(gray, 7, 18, 18)
+    blur = cv2.GaussianBlur(gray, (0, 0), 1.05 if dark else (0.72 if fw > 280 else 0.9))
+    if dark:
+        base = (cv2.Canny(blur, 22, 62) > 0).astype(np.uint8)
+        fine = (cv2.Canny(blur, 12, 38) > 0).astype(np.uint8)
+        soft = (cv2.Canny(blur, 9, 28) > 0).astype(np.uint8)
+    elif fw >= 400:
+        base = (cv2.Canny(blur, 26, 74) > 0).astype(np.uint8)
+        fine = (cv2.Canny(blur, 14, 42) > 0).astype(np.uint8)
+        soft = (cv2.Canny(blur, 8, 26) > 0).astype(np.uint8)
+    else:
+        base = (cv2.Canny(blur, 18, 54) > 0).astype(np.uint8)
+        fine = (cv2.Canny(blur, 11, 34) > 0).astype(np.uint8)
+        soft = (cv2.Canny(blur, 7, 22) > 0).astype(np.uint8)
+    return gray, blur, base, fine, soft, fw, dark
+
+
+def pupil_ink(gray, faces):
+    h, w = gray.shape
+    ink = np.zeros((h, w), np.uint8)
+    blur = cv2.GaussianBlur(gray, (0, 0), 0.9)
+    for face in faces:
+        le, re = face["lms"][0], face["lms"][1]
+        eye_dist = float(np.linalg.norm(re - le))
+        for eye in (le, re):
+            cx, cy = int(round(float(eye[0]))), int(round(float(eye[1])))
+            rw, rh = max(5, int(0.18 * eye_dist)), max(4, int(0.14 * eye_dist))
+            x0, x1 = max(0, cx - rw), min(w, cx + rw + 1)
+            y0, y1 = max(0, cy - rh), min(h, cy + rh + 1)
+            roi = blur[y0:y1, x0:x1]
+            if roi.size < 9:
+                continue
+            thr = min(int(np.percentile(roi, 24)), int(np.median(roi) - 6))
+            dark = (roi <= max(8, thr)).astype(np.uint8)
+            n, cc, stats, cents = cv2.connectedComponentsWithStats(dark, 8)
+            best = None
+            for i in range(1, n):
+                area = int(stats[i, cv2.CC_STAT_AREA])
+                ww, hh = int(stats[i, cv2.CC_STAT_WIDTH]), int(stats[i, cv2.CC_STAT_HEIGHT])
+                if area < 3 or ww > 0.24 * eye_dist or hh > 0.22 * eye_dist:
+                    continue
+                dist = ((float(cents[i][0]) - (cx - x0)) ** 2 + (float(cents[i][1]) - (cy - y0)) ** 2) ** 0.5
+                if dist > 0.14 * eye_dist:
+                    continue
+                score = area - 4 * dist
+                if best is None or score > best[0]:
+                    best = (score, cents[i], ww, hh)
+            if best is None:
+                continue
+            px = int(round(x0 + best[1][0]))
+            py = int(round(y0 + best[1][1]))
+            pr = int(np.clip(round(0.16 * (best[2] + best[3])), 1, max(2, int(0.05 * eye_dist))))
+            cv2.circle(ink, (px, py), pr, 1, 1)
+            if pr >= 2:
+                cv2.circle(ink, (px, py), max(1, pr - 1), 1, -1)
+    return ink
+
+
+def region_photo_edges(soft, band, min_span):
+    local = soft.copy()
+    local[band == 0] = 0
+    local = _drop_roi_borders(local, band)
+    local = cv2.morphologyEx(local, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 3)))
+    local = keep_long(local, min_span)
+    if not local.any():
+        return local
+    return smooth_lines(skeleton(local), 0.7)
+
+
+def nose_ink(blur, soft, faces):
+    h, w = blur.shape
+    ink = np.zeros((h, w), np.uint8)
+    for face in faces:
+        le, re = face["lms"][0], face["lms"][1]
+        eye_dist = float(np.linalg.norm(re - le))
+        nx, ny = [int(round(float(v))) for v in face["lms"][2]]
+        fh = max(8, face["box"][3] - face["box"][1])
+        band = np.zeros((h, w), np.uint8)
+        cv2.ellipse(
+            band,
+            (nx, ny + int(0.01 * fh)),
+            (max(10, int(0.36 * eye_dist)), max(12, int(0.22 * fh))),
+            0, 0, 360, 1, -1,
+        )
+        local = region_photo_edges(soft, band, max(10, int(0.09 * eye_dist)))
+        # Drop short vertical ticks that are not the nose bridge.
+        n, cc, stats, _ = cv2.connectedComponentsWithStats((local > 0).astype(np.uint8), 8)
+        cleaned = np.zeros_like(local)
+        for i in range(1, n):
+            ww = int(stats[i, cv2.CC_STAT_WIDTH])
+            hh = int(stats[i, cv2.CC_STAT_HEIGHT])
+            if hh > 1.8 * ww and hh < 0.16 * fh:
+                continue
+            cleaned[cc == i] = 1
+        ink = np.maximum(ink, cleaned)
+        y0, y1 = max(0, ny - int(0.02 * fh)), min(h, ny + int(0.12 * fh))
+        x0, x1 = max(0, nx - int(0.26 * eye_dist)), min(w, nx + int(0.26 * eye_dist))
+        roi = blur[y0:y1, x0:x1]
+        if roi.size < 16:
+            continue
+        dark = (roi <= int(np.percentile(roi, 18))).astype(np.uint8)
+        dark = cv2.morphologyEx(dark, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
+        contours, _ = cv2.findContours(dark * 255, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        for cnt in contours:
+            area = abs(cv2.contourArea(cnt))
+            if area < 4 or area > 0.04 * eye_dist * eye_dist:
+                continue
+            x, y, bw, bh = cv2.boundingRect(cnt)
+            if bw > 0.24 * eye_dist or bh > 0.11 * fh:
+                continue
+            cnt = cnt + np.array([[[x0, y0]]])
+            cv2.drawContours(ink, [cnt], -1, 1, 1)
+    return ink
+
+
+def mouth_ink(blur, soft, faces):
+    h, w = blur.shape
+    ink = np.zeros((h, w), np.uint8)
+    for face in faces:
+        lm, rm = face["lms"][3], face["lms"][4]
+        mx = int((float(lm[0]) + float(rm[0])) / 2)
+        my = int((float(lm[1]) + float(rm[1])) / 2)
+        mw = max(10, int(abs(float(rm[0]) - float(lm[0]))))
+        fh = max(8, face["box"][3] - face["box"][1])
+        band = np.zeros((h, w), np.uint8)
+        cv2.ellipse(band, (mx, my + int(0.02 * fh)), (int(0.74 * mw), max(10, int(0.22 * fh))), 0, 0, 360, 1, -1)
+        ink = np.maximum(ink, region_photo_edges(soft, band, max(8, int(0.10 * mw))))
+        # Trace the photographed mouth opening so the lower lip is not dropped.
+        y0, y1 = max(0, my - int(0.08 * fh)), min(h, my + int(0.12 * fh))
+        x0, x1 = max(0, mx - int(0.58 * mw)), min(w, mx + int(0.58 * mw))
+        roi = blur[y0:y1, x0:x1]
+        if roi.size >= 20:
+            gap = (roi <= int(np.percentile(roi, 22))).astype(np.uint8)
+            gap = cv2.morphologyEx(gap, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 3)))
+            contours, _ = cv2.findContours(gap * 255, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+            if contours:
+                cnt = max(contours, key=cv2.contourArea)
+                _x, _y, bw, bh = cv2.boundingRect(cnt)
+                if bw >= 0.35 * mw and bh <= 0.16 * fh and bw / max(1, bh) >= 1.6:
+                    cnt = cnt + np.array([[[x0, y0]]])
+                    cv2.drawContours(ink, [cnt], -1, 1, 1)
+        # If the soft edges missed a lip, trace the darker lip band from the photo.
+        if int(ink[band > 0].sum()) < max(12, int(0.20 * mw)):
+            y0, y1 = max(0, my - int(0.12 * fh)), min(h, my + int(0.14 * fh))
+            x0, x1 = max(0, mx - int(0.62 * mw)), min(w, mx + int(0.62 * mw))
+            roi = blur[y0:y1, x0:x1]
+            if roi.size < 20:
+                continue
+            lips = (roi <= int(np.percentile(roi, 34))).astype(np.uint8)
+            lips = cv2.morphologyEx(lips, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 5)))
+            lips = cv2.morphologyEx(lips, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
+            contours, _ = cv2.findContours(lips * 255, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+            if not contours:
+                continue
+            cnt = max(contours, key=cv2.contourArea)
+            area = abs(cv2.contourArea(cnt))
+            _x, _y, bw, bh = cv2.boundingRect(cnt)
+            if area < 0.06 * roi.size or bw < 0.40 * mw or bh > 0.24 * fh:
+                continue
+            cnt = cnt + np.array([[[x0, y0]]])
+            cv2.drawContours(ink, [cnt], -1, 1, 1)
+    return ink
+
+
+def face_ink(bgr, faces):
+    """Photo contours of eyes, brows, nose and lips. No stamped features."""
+    import face_trace
+    return face_trace.face_ink(bgr, faces)
+
+
+def hair_ink(bgr, gray, faces, person):
+    h, w = gray.shape
+    ink = np.zeros((h, w), np.uint8)
+    blur = cv2.GaussianBlur(gray, (0, 0), 2.8)
+    skin = skin_mask(bgr, faces)
+    for face in faces:
+        x0, y0, x1, y1 = face["box"]
+        fw, fh = max(1, x1 - x0), max(1, y1 - y0)
+        zone = np.zeros((h, w), np.uint8)
+        zone[0: min(h, y0 + int(0.62 * fh)), max(0, x0 - int(0.70 * fw)): min(w, x1 + int(0.64 * fw))] = 1
+        core = face_ellipse((h, w), [face], -0.12)
+        zone[core > 0] = 0
+        fore = blur[max(0, y0): min(h, y0 + int(0.20 * fh)), max(0, x0 + int(0.28 * fw)): min(w, x1 - int(0.28 * fw))]
+        ref = float(np.median(fore)) if fore.size else 120.0
+        hair = ((blur <= min(96.0, ref - 16.0)) & (zone > 0) & (skin == 0)).astype(np.uint8)
+        if person is not None:
+            hair = hair & cv2.dilate(person, np.ones((25, 25), np.uint8))
+        hair = cv2.morphologyEx(hair, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (25, 25)), iterations=2)
+        hair = cv2.morphologyEx(hair, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11)))
+        sm = cv2.GaussianBlur(hair.astype(np.float32), (0, 0), 6.4)
+        hair = (sm >= 0.42).astype(np.uint8)
+        contours, _ = cv2.findContours(hair * 255, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        for cnt in contours:
+            if abs(cv2.contourArea(cnt)) < max(40, int(0.008 * fw * fh)):
+                continue
+            peri = cv2.arcLength(cnt, True)
+            approx = cv2.approxPolyDP(cnt, max(3.2, 0.010 * peri), True)
+            cv2.polylines(ink, [approx], True, 1, 2, lineType=cv2.LINE_AA)
+        # Hair flow is optional. Keep only long smooth curves so strands stay clean.
+        strands = cv2.Canny(cv2.GaussianBlur(blur, (0, 0), 10.0), 80, 170)
+        strands[hair == 0] = 0
+        strands = remove_small(strands, 260, max(96, fw // 3))
+        if strands.any():
+            ink = np.maximum(ink, smooth_lines(skeleton(strands), 2.0))
+    return ink
+
+
+def beard_ink(gray, faces):
+    h, w = gray.shape
+    ink = np.zeros((h, w), np.uint8)
+    blur = cv2.GaussianBlur(gray, (0, 0), 2.8)
+    for face in faces:
+        x0, y0, x1, y1 = face["box"]
+        fw, fh = max(1, x1 - x0), max(1, y1 - y0)
+        lm, rm = face["lms"][3], face["lms"][4]
+        my = int((float(lm[1]) + float(rm[1])) / 2)
+        cheek = blur[max(0, y0 + int(0.38 * fh)): min(h, y0 + int(0.52 * fh)), max(0, x0 + int(0.20 * fw)): min(w, x1 - int(0.20 * fw))]
+        chin = blur[min(h - 1, my): min(h, y1 + int(0.08 * fh)), max(0, x0 + int(0.18 * fw)): min(w, x1 - int(0.18 * fw))]
+        if cheek.size == 0 or chin.size == 0:
+            continue
+        if float(np.median(chin)) > float(np.median(cheek)) - 14:
+            continue
+        zone = np.zeros((h, w), np.uint8)
+        zone[max(0, my - int(0.10 * fh)): min(h, y1 + int(0.12 * fh)), max(0, x0 + int(0.06 * fw)): min(w, x1 - int(0.06 * fw))] = 1
+        dark = ((blur <= float(np.median(cheek)) - 16) & (zone > 0)).astype(np.uint8)
+        mx = int((float(lm[0]) + float(rm[0])) / 2)
+        cv2.ellipse(dark, (mx, my), (max(8, int(0.34 * abs(float(rm[0] - lm[0])))), max(5, int(0.07 * fh))), 0, 0, 360, 0, -1)
+        dark = cv2.morphologyEx(dark, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15)), iterations=2)
+        sm = cv2.GaussianBlur(dark.astype(np.float32), (0, 0), 3.4)
+        dark = (sm >= 0.40).astype(np.uint8)
+        zone_ys, zone_xs = np.where(zone > 0)
+        zw = int(zone_xs.max() - zone_xs.min() + 1) if zone_xs.size else 1
+        zh = int(zone_ys.max() - zone_ys.min() + 1) if zone_ys.size else 1
+        contours, _ = cv2.findContours(dark * 255, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        for cnt in contours:
+            if abs(cv2.contourArea(cnt)) < max(40, int(0.012 * fw * fh)):
+                continue
+            x, y, bw, bh = cv2.boundingRect(cnt)
+            # A filled search window becomes a rectangle. Keep the beard mass only.
+            if bw > 0.86 * zw or bh > 0.86 * zh:
+                continue
+            peri = cv2.arcLength(cnt, True)
+            approx = cv2.approxPolyDP(cnt, max(1.8, 0.005 * peri), True)
+            cv2.polylines(ink, [approx], True, 1, 2, lineType=cv2.LINE_AA)
+        mx0 = max(0, mx - int(0.28 * fw))
+        mx1 = min(w, mx + int(0.28 * fw))
+        my0 = max(0, my - int(0.12 * fh))
+        my1 = min(h, my - int(0.01 * fh))
+        roi = blur[my0:my1, mx0:mx1]
+        if roi.size > 20:
+            dark_m = (roi <= float(np.median(cheek)) - 18).astype(np.uint8)
+            dark_m = cv2.morphologyEx(dark_m, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 3)))
+            contours, _ = cv2.findContours(dark_m * 255, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+            for cnt in contours:
+                if abs(cv2.contourArea(cnt)) < 12:
+                    continue
+                x, y, bw, bh = cv2.boundingRect(cnt)
+                # A filled mustache search window becomes a rectangle.
+                if bw >= dark_m.shape[1] - 3 or bh >= dark_m.shape[0] - 3:
+                    continue
+                if bw > 0.86 * max(1, mx1 - mx0) or bh > 0.86 * max(1, my1 - my0):
+                    continue
+                cnt = cnt + np.array([[[mx0, my0]]])
+                peri = cv2.arcLength(cnt, True)
+                cv2.polylines(ink, [cv2.approxPolyDP(cnt, max(1.2, 0.012 * peri), True)], True, 1, 2, lineType=cv2.LINE_AA)
+    return ink
+
+
+def clothing_ink(bgr, person, faces):
+    h, w = bgr.shape[:2]
+    if person is None:
+        return np.zeros((h, w), np.uint8)
+    small = cv2.resize(bgr, (max(8, w // 12), max(8, h // 12)), interpolation=cv2.INTER_AREA)
+    small = cv2.bilateralFilter(small, 11, 130, 130)
+    try:
+        small = cv2.edgePreservingFilter(small, flags=1, sigma_s=80, sigma_r=0.72)
+    except Exception:
+        pass
+    small = cv2.pyrMeanShiftFiltering(small, 28, 70, maxLevel=1)
+    flat = cv2.resize(small, (w, h), interpolation=cv2.INTER_CUBIC)
+    labels = photo_ops._quantize_labels(flat, 3, person)
+    labels = photo_ops._smooth_labels(photo_ops._merge_small_labels(labels, max(900, int(0.060 * h * w))), 51)
+    regions = photo_ops._region_ink(labels)
+    regions[face_ellipse((h, w), faces, 0.08) > 0] = 0
+    dens = cv2.boxFilter((regions > 0).astype(np.float32), -1, (41, 41))
+    regions[dens > 0.08] = 0
+    regions = remove_small(regions, 640, 140)
+    gray = cv2.cvtColor(flat, cv2.COLOR_BGR2GRAY)
+    seams = cv2.Canny(cv2.GaussianBlur(gray, (0, 0), 5.4), 88, 188)
+    seams[person == 0] = 0
+    seams[face_ellipse((h, w), faces, 0.08) > 0] = 0
+    dens = cv2.boxFilter((seams > 0).astype(np.float32), -1, (35, 35))
+    seams[dens > 0.07] = 0
+    seams = remove_small(seams, 260, 110)
+    ink = np.maximum(regions, seams)
+    return skeleton(ink) if ink.any() else ink
+
+
+def closeup_person(bgr, faces):
+    """Close-up heads fill the frame. Keep skin and attached hair, drop pale background."""
+    h, w = bgr.shape[:2]
+    skin = skin_mask(bgr, faces)
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+    person = np.zeros((h, w), np.uint8)
+    for face in faces:
+        x0, y0, x1, y1 = face["box"]
+        fw, fh = max(1, x1 - x0), max(1, y1 - y0)
+        head = np.zeros((h, w), np.uint8)
+        cv2.ellipse(head, ((x0 + x1) // 2, int(y0 + 0.52 * fh)), (max(8, int(0.62 * fw)), max(8, int(0.78 * fh))), 0, 0, 360, 1, -1)
+        zone = np.zeros((h, w), np.uint8)
+        zone[0: min(h, y0 + int(0.72 * fh)), max(0, x0 - int(0.70 * fw)): min(w, x1 + int(0.62 * fw))] = 1
+        hair = ((gray <= 72) & (zone > 0) & (skin == 0)).astype(np.uint8)
+        hair = cv2.morphologyEx(hair, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (17, 17)), iterations=2)
+        keep = ((skin > 0) | (hair > 0)).astype(np.uint8)
+        keep[head == 0] = 0
+        # Pale or green bokeh beside the cheek is background.
+        pale = (
+            (keep > 0)
+            & (skin == 0)
+            & (hair == 0)
+            & (
+                ((hsv[:, :, 1] < 100) & (hsv[:, :, 2] > 130))
+                | ((hsv[:, :, 0] >= 30) & (hsv[:, :, 0] <= 95) & (hsv[:, :, 1] > 18) & (gray > 88))
+            )
+        )
+        keep[pale] = 0
+        person = np.maximum(person, keep)
+        person = np.maximum(person, ((skin > 0) & (head > 0)).astype(np.uint8))
+        person = np.maximum(person, hair)
+    person = photo_ops._fill_holes(person)
+    largest = photo_ops._largest_component(person)
+    if largest is None:
+        return None
+    return photo_ops._smooth_mask(largest, 2.4)
+
+
+def repair_person(bgr, faces, person):
+    """Keep the torso GrabCut already found. Close-up cleanup must not eat clothing."""
+    h, w = bgr.shape[:2]
+    face = max(faces, key=lambda f: (f["box"][2] - f["box"][0]) * (f["box"][3] - f["box"][1]))
+    x0, y0, x1, y1 = face["box"]
+    fw, fh = max(1, x1 - x0), max(1, y1 - y0)
+    # A large face is not a close-up when the torso is still in frame.
+    closeup = ((h - y1) / float(h) < 0.12) and (fw * fh > 0.18 * h * w)
+    if closeup:
+        built = closeup_person(bgr, faces)
+        if built is not None and float(built.mean()) > 0.12:
+            person = built
+            # Drop pale background that the close-up mask still kept beside the cheek.
+            hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+            gray_c = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+            skin_c = skin_mask(bgr, faces)
+            leak = (person > 0) & (skin_c == 0) & (gray_c > 88) & (hsv[:, :, 1] < 110)
+            person[leak] = 0
+            # Green or pale bokeh beside a close-up cheek is not part of the head.
+            hsv_c = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+            side_leak = (
+                (person > 0)
+                & (skin_c == 0)
+                & (gray_c > 80)
+                & (hsv_c[:, :, 0] >= 30)
+                & (hsv_c[:, :, 0] <= 95)
+                & (hsv_c[:, :, 1] > 16)
+            )
+            person[side_leak] = 0
+    torso = grabcut_with_torso(bgr, faces)
+    if person is None:
+        person = torso
+    elif torso is not None and not closeup:
+        below_now = float(person[min(h - 1, y1):].mean()) if y1 < h else 0.0
+        below_torso = float(torso[min(h - 1, y1):].mean()) if y1 < h else 0.0
+        if below_torso > below_now + 0.04:
+            person = np.maximum(person, torso)
+        # Prefer a fuller GrabCut body when cleanup ate the arms or head.
+        grab = photo_ops._grabcut_mask(bgr, faces)
+        if grab is not None and float(grab.mean()) > float(person.mean()) + 0.05:
+            face_cov = float(grab[y0:y1, x0:x1].mean()) if grab[y0:y1, x0:x1].size else 0.0
+            if face_cov >= 0.42:
+                person = np.maximum(person, grab)
+    if person is None:
+        return None
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    blur = cv2.GaussianBlur(gray, (0, 0), 2.0)
+    skin = skin_mask(bgr, faces)
+    for face in faces:
+        x0, y0, x1, y1 = face["box"]
+        fw, fh = max(1, x1 - x0), max(1, y1 - y0)
+        zone = np.zeros((h, w), np.uint8)
+        zone[0: min(h, y0 + int(0.62 * fh)), max(0, x0 - int(0.62 * fw)): min(w, x1 + int(0.56 * fw))] = 1
+        hair = ((blur <= 70) & (zone > 0) & (skin == 0)).astype(np.uint8)
+        hair = cv2.morphologyEx(hair, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15)))
+        touch = cv2.dilate(person, np.ones((21, 21), np.uint8))
+        hair[touch == 0] = 0
+        person = np.maximum(person, hair)
+    if fh < 0.28 * h:
+        hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+        legs = (
+            ((hsv[:, :, 0] >= 35) & (hsv[:, :, 0] <= 95) & (hsv[:, :, 1] > 35) & (hsv[:, :, 2] > 30))
+            | ((skin > 0) & (np.arange(h)[:, None] > y1))
+        ).astype(np.uint8)
+        legs[: max(0, y1)] = 0
+        touch = cv2.dilate(person, np.ones((35, 35), np.uint8))
+        legs[touch == 0] = 0
+        person = np.maximum(person, legs)
+    person = photo_ops._fill_holes(person)
+    largest = photo_ops._largest_component(person)
+    if largest is None:
+        return person
+    return photo_ops._smooth_mask(largest, 2.2)
+
+
+def _drop_mask_leaks(bgr, mask, faces, skin):
+    """Remove background blobs that GrabCut or close-up growing kept."""
+    h, w = mask.shape
+    out = (mask > 0).astype(np.uint8)
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+    dark_hair = (gray <= 78).astype(np.uint8)
+    border = np.zeros((h, w), np.uint8)
+    border[0, :] = 1
+    border[-1, :] = 1
+    border[:, 0] = 1
+    border[:, -1] = 1
+    pale = ((hsv[:, :, 2] > 145) & (hsv[:, :, 1] < 110) & (skin == 0) & (dark_hair == 0) & (out > 0)).astype(np.uint8)
+    n, cc, stats, _ = cv2.connectedComponentsWithStats(pale, 8)
+    for i in range(1, n):
+        comp = cc == i
+        if np.any(comp & (border > 0)):
+            out[comp] = 0
+    if faces:
+        face = max(faces, key=lambda f: (f["box"][2] - f["box"][0]) * (f["box"][3] - f["box"][1]))
+        x0, y0, x1, y1 = face["box"]
+        fw, fh = max(1, x1 - x0), max(1, y1 - y0)
+        head = np.zeros((h, w), np.uint8)
+        cv2.ellipse(head, ((x0 + x1) // 2, int(y0 + 0.48 * fh)), (max(8, int(0.62 * fw)), max(8, int(0.78 * fh))), 0, 0, 360, 1, -1)
+        leak = (
+            (out > 0)
+            & (skin == 0)
+            & (dark_hair == 0)
+            & (gray >= 118)
+            & (np.arange(h)[:, None] < min(h, y1 + int(0.18 * fh)))
+        )
+        leak[head == 0] = False
+        out[leak] = 0
+        side = (
+            (out > 0)
+            & (skin == 0)
+            & (dark_hair == 0)
+            & (gray >= 108)
+            & (np.arange(h)[:, None] < min(h - 1, y1 + int(0.08 * fh)))
+            & ((np.arange(w)[None, :] < max(0, x0 - int(0.04 * fw))) | (np.arange(w)[None, :] > min(w - 1, x1 + int(0.04 * fw))))
+        )
+        out[side] = 0
+        closeup = fw * fh > 0.18 * h * w
+        if closeup:
+            wall = (out > 0) & (skin == 0) & (dark_hair == 0) & (hsv[:, :, 2] > 130) & (hsv[:, :, 1] < 100)
+            out[wall] = 0
+    out = photo_ops._fill_holes(out)
+    largest = photo_ops._largest_component(out)
+    return largest if largest is not None else mask
+
+
+def grow_person(bgr, person, faces):
+    if person is None:
+        return None
+    h, w = person.shape
+    grown = (person > 0).astype(np.uint8)
+    skin = skin_mask(bgr, faces)
+    touch = cv2.dilate(grown, np.ones((23, 23), np.uint8))
+    add = skin.copy()
+    add[touch == 0] = 0
+    grown = np.maximum(grown, add)
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    blur = cv2.GaussianBlur(gray, (0, 0), 2.2)
+    for face in faces:
+        x0, y0, x1, y1 = face["box"]
+        fw, fh = max(1, x1 - x0), max(1, y1 - y0)
+        zone = np.zeros((h, w), np.uint8)
+        zone[0: min(h, y0 + int(0.50 * fh)), max(0, x0 - int(0.50 * fw)): min(w, x1 + int(0.46 * fw))] = 1
+        vals = blur[(zone > 0) & (grown > 0)]
+        if vals.size < 30:
+            vals = blur[zone > 0]
+        if vals.size < 30:
+            continue
+        hair = ((blur <= max(22, int(np.percentile(vals, 34)))) & (zone > 0)).astype(np.uint8)
+        hair = cv2.morphologyEx(hair, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (13, 13)), iterations=1)
+        touch = cv2.dilate(grown, np.ones((15, 15), np.uint8))
+        hair[touch == 0] = 0
+        hair = photo_ops._largest_component(np.maximum(grown, hair))
+        if hair is None:
+            hair = grown
+        hair = ((hair > 0) & (grown == 0)).astype(np.uint8)
+        grown = np.maximum(grown, hair)
+        local_std = cv2.blur(blur.astype(np.float32) ** 2, (9, 9)) - cv2.blur(blur.astype(np.float32), (9, 9)) ** 2
+        bokeh = (blur >= 128) & (local_std < 90) & (skin == 0) & (hair == 0)
+        # Bright clothing is not background bokeh. Only strip smooth highlights beside the head.
+        bokeh[min(h, y1 + int(0.08 * fh)):, :] = False
+        grown[bokeh] = 0
+        closeup = ((h - y1) / float(h) < 0.12) and ((x1 - x0) * (y1 - y0) > 0.18 * h * w)
+        if closeup:
+            head = np.zeros((h, w), np.uint8)
+            cv2.ellipse(head, ((x0 + x1) // 2, int(y0 + 0.50 * fh)), (max(8, int(0.56 * fw)), max(8, int(0.70 * fh))), 0, 0, 360, 1, -1)
+            keep = ((skin > 0) | (hair > 0) | (grown > 0)).astype(np.uint8)
+            head[keep == 0] = 0
+            grown = np.maximum(grown, head)
+            hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+            pale_bg = (
+                (hsv[:, :, 1] < 120)
+                & (hsv[:, :, 2] > 145)
+                & (skin == 0)
+                & (hair == 0)
+            )
+            grown[pale_bg] = 0
+            bright = (blur >= 150) & (skin == 0) & (hair == 0)
+            grown[bright] = 0
+    grown = _drop_mask_leaks(bgr, grown, faces, skin)
+    grown = photo_ops._fill_holes(grown)
+    grown = photo_ops._largest_component(grown)
+    if grown is None:
+        return person
+    face = max(faces, key=lambda f: (f["box"][2] - f["box"][0]) * (f["box"][3] - f["box"][1]))
+    x0, y0, x1, y1 = face["box"]
+    if (y1 - y0) < 0.28 * h:
+        hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+        legs = (
+            ((hsv[:, :, 0] >= 35) & (hsv[:, :, 0] <= 95) & (hsv[:, :, 1] > 40))
+            | (skin > 0)
+        ).astype(np.uint8)
+        legs[: max(0, y1)] = 0
+        touch = cv2.dilate(grown, np.ones((31, 31), np.uint8))
+        legs[touch == 0] = 0
+        grown = np.maximum(grown, legs)
+        grown = photo_ops._fill_holes(grown)
+        largest = photo_ops._largest_component(grown)
+        if largest is not None:
+            grown = largest
+    return photo_ops._smooth_mask(grown, 2.2)
+
+
+def person_mask(bgr, faces):
+    skin = skin_mask(bgr, faces)
+    h, w = bgr.shape[:2]
+    face = max(faces, key=lambda f: (f["box"][2] - f["box"][0]) * (f["box"][3] - f["box"][1]))
+    x0, y0, x1, y1 = face["box"]
+    cands = [
+        photo_ops._pick_subject(bgr, faces),
+        photo_ops._grabcut_mask(bgr, faces),
+        photo_ops._chroma_mask(bgr),
+        grabcut_with_torso(bgr, faces),
+    ]
+    best = None
+    best_score = -1.0
+    for mask in cands:
+        if mask is None:
+            continue
+        fill = float(mask.mean())
+        if fill < 0.08 or fill > 0.93:
+            continue
+        roi = mask[y0:y1, x0:x1]
+        face_cov = float(roi.mean()) if roi.size else 0.0
+        if face_cov < 0.42:
+            continue
+        ys, _xs = np.where(mask > 0)
+        bottom = float(ys.max()) / float(h) if ys.size else 0.0
+        skin_cov = float(((mask > 0) & (skin > 0)).sum()) / float(max(1, int((skin > 0).sum())))
+        below = mask[min(h - 1, y1): h, max(0, x0 - int(0.7 * (x1 - x0))): min(w, x1 + int(0.7 * (x1 - x0)))]
+        torso = float(below.mean()) if below.size else 0.0
+        score = 1.5 * face_cov + 1.2 * skin_cov + 0.7 * bottom + 0.9 * torso
+        if score > best_score:
+            best_score = score
+            best = mask
+    if best is None:
+        best = grabcut_with_torso(bgr, faces)
+    if best is not None:
+        touch = cv2.dilate(best, np.ones((19, 19), np.uint8))
+        extra = ((skin > 0) & (touch > 0)).astype(np.uint8)
+        if float(np.maximum(best, extra).mean()) < 0.92:
+            best = np.maximum(best, extra)
+    return grow_person(bgr, best, faces)
+
+
+def silhouette_ink(person):
+    h, w = person.shape
+    ink = np.zeros((h, w), np.uint8)
+    mask = photo_ops._smooth_mask(person, 2.0)
+    padded = cv2.copyMakeBorder(mask, 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=0)
+    contours, _ = cv2.findContours(padded * 255, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    shifted = []
+    for cnt in contours:
+        pts = cnt.reshape(-1, 2).astype(np.int32)
+        pts[:, 0] = np.clip(pts[:, 0] - 1, 0, w - 1)
+        pts[:, 1] = np.clip(pts[:, 1] - 1, 0, h - 1)
+        shifted.append(pts.reshape(-1, 1, 2))
+    for cnt in shifted:
+        if abs(cv2.contourArea(cnt)) < 0.008 * h * w:
+            continue
+        peri = cv2.arcLength(cnt, True)
+        approx = cv2.approxPolyDP(cnt, max(1.2, 0.0012 * peri), True)
+        cv2.polylines(ink, [approx], True, 1, 2, lineType=cv2.LINE_8)
+    grad = cv2.morphologyEx(mask, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8))
+    ink = np.maximum(ink, grad)
+    # A head or shoulder cut by the frame still needs a closed outline.
+    ink[0, :] = np.maximum(ink[0, :], mask[0, :])
+    ink[-1, :] = np.maximum(ink[-1, :], mask[-1, :])
+    ink[:, 0] = np.maximum(ink[:, 0], mask[:, 0])
+    ink[:, -1] = np.maximum(ink[:, -1], mask[:, -1])
+    return ink
+
+
+def person_lineart(bgr: np.ndarray, faces: list[dict], detail: str = "normal") -> tuple[np.ndarray, np.ndarray | None]:
+    """Return (ink mask, person mask) for a photo that contains faces."""
+    h, w = bgr.shape[:2]
+    person = repair_person(bgr, faces, person_mask(bgr, faces))
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    ink = np.zeros((h, w), np.uint8)
+    ink = np.maximum(ink, clothing_ink(bgr, person, faces))
+    ink = np.maximum(ink, hair_ink(bgr, gray, faces, person))
+    ink = np.maximum(ink, beard_ink(gray, faces))
+    ink = np.maximum(ink, face_ink(bgr, faces))
+    if person is not None:
+        sil = silhouette_ink(person)
+        ink = np.maximum(ink, sil)
+        if float(person.mean()) < 0.97:
+            dil = cv2.dilate(person, np.ones((15, 15), np.uint8))
+            ink[dil == 0] = 0
+            ink = np.maximum(ink, sil)
+    ink = remove_small(ink, 8 if detail == "detailed" else 10, 7)
+    ink = cv2.morphologyEx(ink, cv2.MORPH_CLOSE, np.ones((2, 2), np.uint8))
+    # Face contours are redrawn after cleanup so lids and lips are not erased.
+    ink = np.maximum(ink, face_ink(bgr, faces))
+    if person is not None:
+        ink = np.maximum(ink, silhouette_ink(person))
+        if float(person.mean()) < 0.97:
+            dil = cv2.dilate(person, np.ones((15, 15), np.uint8))
+            ink[dil == 0] = 0
+            ink = np.maximum(ink, silhouette_ink(person))
+            ink = np.maximum(ink, face_ink(bgr, faces))
+    if detail == "simple":
+        kept = face_ink(bgr, faces)
+        ink = remove_small(ink, 18, 14)
+        ink = np.maximum(ink, kept)
+    return ink, person

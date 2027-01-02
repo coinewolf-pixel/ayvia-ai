@@ -794,11 +794,12 @@ def _object_interiors(bgr: np.ndarray, mask: np.ndarray, detail: str) -> np.ndar
         stem = _smooth_mask(stem, 1.6)
         ink = np.maximum(ink, _contour_ink(stem, min_area=18, smooth=0.004))
     if detail != "simple":
-        hi = ((gray >= int(np.percentile(vals, 93))) & (mask > 0) & (hsv[:, :, 1] < 95)).astype(np.uint8)
-        hi = cv2.morphologyEx(hi, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
-        if hi.sum() > 40:
-            hi = _smooth_mask(hi, 2.2)
-            ink = np.maximum(ink, _contour_ink(hi, min_area=max(40, int(0.003 * mask.size)), smooth=0.004))
+        # Specular highlights are not coloring regions. Keep only a large structural shade.
+        hi = ((gray >= int(np.percentile(vals, 97))) & (mask > 0) & (hsv[:, :, 1] < 70)).astype(np.uint8)
+        hi = cv2.morphologyEx(hi, cv2.MORPH_OPEN, np.ones((9, 9), np.uint8))
+        if hi.sum() > 0.04 * mask.size:
+            hi = _smooth_mask(hi, 3.0)
+            ink = np.maximum(ink, _contour_ink(hi, min_area=max(120, int(0.012 * mask.size)), smooth=0.006))
         shadow = ((mask == 0) & (gray < np.percentile(gray, 18))).astype(np.uint8)
         shadow = cv2.morphologyEx(shadow, cv2.MORPH_OPEN, np.ones((7, 7), np.uint8))
         if 80 < shadow.sum() < 0.10 * mask.size:
@@ -858,24 +859,18 @@ def photo_to_coloring(
     if crowded:
         min_area = int(min_area * 1.7)
 
-    if isolated and subj is not None:
+    if faces and not crowded:
+        import coloring_pages
+        ink, person = coloring_pages.person_lineart(bgr, faces, detail)
+        isolated = person is not None
+        subj = person
+    elif isolated and subj is not None:
         sil = _contour_ink(subj, min_area=int(0.008 * h * w), smooth=0.0012)
         ink = sil.copy()
         if faces:
-            face_m = _face_interior_mask((h, w), faces)
-            labels = _quantize_labels(flat, max(4, cfg["k"] - 1), subj)
-            labels[face_m > 0] = labels[face_m > 0]  # keep labels, but drop ink later
-            labels = _smooth_labels(_merge_small_labels(labels, int(min_area * 1.4)), 17 if detail == "simple" else 13)
-            regions = _region_ink(labels)
-            regions[face_m > 0] = 0
-            band = cv2.dilate(sil, np.ones((5, 5), np.uint8))
-            regions[band > 0] = 0
-            regions = _remove_small(regions, max(22, min_area // 2), min_span=16)
-            ink = np.maximum(ink, regions)
-            ink = np.maximum(ink, _hair_and_beard(bgr, faces, detail))
-            ink[face_m > 0] = 0
-            for face in faces:
-                _draw_face_features(ink, bgr, face, detail)
+            import coloring_pages
+            face_ink, _person = coloring_pages.person_lineart(bgr, faces, detail)
+            ink = np.maximum(ink, face_ink)
         else:
             if _looks_like_animal(bgr, subj):
                 labels = _quantize_labels(flat, 4 if detail == "simple" else 5, subj)
@@ -892,42 +887,30 @@ def photo_to_coloring(
         if not cfg["keep_bg"] and detail == "simple":
             pass
     else:
-        k = cfg["k"] + (1 if crowded else 0)
+        if crowded:
+            flat = _flatten(bgr, cfg["flatten"] + 2)
+            gray = cv2.cvtColor(flat, cv2.COLOR_BGR2GRAY)
+        k = 3 if crowded else cfg["k"]
         labels = _quantize_labels(flat, k, None)
-        labels = _smooth_labels(_merge_small_labels(labels, min_area), 17 if crowded or detail == "simple" else 13)
+        labels = _smooth_labels(_merge_small_labels(labels, int(min_area * (4.2 if crowded else 1.0))), 41 if crowded else (21 if detail == "simple" else 13))
         ink = _region_ink(labels)
-        struct = _structural_ink(gray, None, 58 + (14 if crowded else 0), 150 + (20 if crowded else 0))
-        struct = _remove_small(struct, max(20, min_area // 2), min_span=18)
+        struct = _structural_ink(gray, None, 78 + (28 if crowded else 0), 176 + (24 if crowded else 0))
+        struct = _remove_small(struct, max(24, min_area // 2), min_span=40 if crowded else 18)
+        if crowded:
+            dens = cv2.boxFilter((struct > 0).astype(np.float32), -1, (25, 25))
+            struct[dens > 0.10] = 0
+            dens = cv2.boxFilter((ink > 0).astype(np.float32), -1, (25, 25))
+            ink[dens > 0.12] = 0
         if detail != "simple" or crowded:
             ink = np.maximum(ink, struct)
+        if crowded:
+            ink = _remove_small(ink, max(80, int(min_area * 1.8)), min_span=44)
         if faces:
-            face_m = _face_interior_mask((h, w), faces)
-            # Keep the page clean on skin: drop region/structure speckles inside the face.
-            n, cc, stats, _ = cv2.connectedComponentsWithStats(ink, 8)
-            cleaned = ink.copy()
-            for i in range(1, n):
-                area = int(stats[i, cv2.CC_STAT_AREA])
-                comp = cc == i
-                if np.count_nonzero(comp & (face_m > 0)) > 0.65 * area and area < max(80, cfg["speckle"] * 4):
-                    cleaned[comp] = 0
-            ink = cleaned
+            import coloring_pages
+            face_ink, _person = coloring_pages.person_lineart(bgr, faces, detail)
             face_m = _face_interior_mask((h, w), faces)
             ink[face_m > 0] = 0
-            ink = np.maximum(ink, _hair_and_beard(bgr, faces, detail))
-            ink[face_m > 0] = 0
-            # Face outline from skin vs surroundings.
-            skin = cv2.inRange(cv2.cvtColor(bgr, cv2.COLOR_BGR2YCrCb), (0, 133, 77), (255, 180, 135))
-            for face in faces:
-                x0, y0, x1, y1 = face["box"]
-                fw, fh = x1 - x0, y1 - y0
-                head = np.zeros((h, w), np.uint8)
-                head[max(0, y0 - int(0.28 * fh)):min(h, y1 + int(0.10 * fh)),
-                     max(0, x0 - int(0.16 * fw)):min(w, x1 + int(0.16 * fw))] = 255
-                skin_h = cv2.bitwise_and(skin, head)
-                skin_h = cv2.morphologyEx(skin_h, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15)))
-                if skin_h.sum() > 0.02 * h * w * 255:
-                    ink = np.maximum(ink, _contour_ink(_smooth_mask(skin_h // 255, 2.4), min_area=int(0.02 * h * w), smooth=0.002))
-                _draw_face_features(ink, bgr, face, detail)
+            ink = np.maximum(ink, face_ink)
         if not cfg["keep_bg"]:
             dil = cv2.dilate(ink, np.ones((15, 15), np.uint8), iterations=2)
             n, cc, stats, _ = cv2.connectedComponentsWithStats(dil, 8)
@@ -938,7 +921,17 @@ def photo_to_coloring(
 
     ink = _remove_small(ink, cfg["speckle"], min_span=14)
     weight = int(line_weight) if line_weight else cfg["line"]
-    page = _to_print(_polish(ink, weight, cfg["close"]), bgr.shape)
+    if faces:
+        import coloring_pages
+        face = coloring_pages.face_ink(bgr, faces)
+        zone = coloring_pages.face_ellipse(ink.shape, faces, 0.14)
+        body = ink.copy()
+        feat = cv2.dilate(face, np.ones((3, 3), np.uint8))
+        body[(feat > 0) & (zone > 0)] = 0
+        polished = np.maximum(_polish(body, weight, cfg["close"]), _polish(face, 3, 1))
+    else:
+        polished = _polish(ink, weight, cfg["close"])
+    page = _to_print(polished, bgr.shape)
     out = _encode_png(page)
     out.update({
         "engine": "photo-ops-coloring",
