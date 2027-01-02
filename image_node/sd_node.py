@@ -5,7 +5,7 @@ CUDA (float16) when a GPU is present, otherwise CPU (bfloat16).
 Optional Intel OpenVINO INT8 CPU backend with automatic PyTorch fallback.
 Default model: SG161222/RealVisXL_V4.0_Lightning.
 Optional trained HF checkpoint / LoRA via env or active_image_model.json.
-Endpoints: GET /health, GET /status, POST /generate, POST /edit (img2img).
+Endpoints: GET /health, GET /status, POST /generate, POST /edit (img2img), POST /lineart.
 """
 import base64
 import gc
@@ -80,6 +80,8 @@ _MEM = {
     "peak_edit_rss_mb": 0,
     "last_generate_rss_mb": 0,
     "last_edit_rss_mb": 0,
+    "last_lineart_rss_mb": 0,
+    "peak_lineart_rss_mb": 0,
 }
 
 
@@ -1037,6 +1039,44 @@ def _fit_size(im: Image.Image, max_side: int | None = None) -> Image.Image:
     return im.resize((nw, nh), Image.LANCZOS)
 
 
+def _load_lineart_module():
+    try:
+        import lineart as lineart_mod
+        return lineart_mod
+    except ImportError:
+        pass
+    import importlib.util
+
+    path = Path(__file__).resolve().parent / "lineart.py"
+    spec = importlib.util.spec_from_file_location("ayvia_sd_lineart", path)
+    if spec is None or spec.loader is None:
+        raise ImportError("lineart.py missing")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _lineart_status() -> dict:
+    try:
+        return _load_lineart_module().status()
+    except Exception as e:
+        return {"ok": False, "load_error": f"{type(e).__name__}: {e}"}
+
+
+def _decode_lineart_bgr(image_b64: str):
+    import numpy as np
+
+    raw_b64 = image_b64.split(",", 1)[1] if "," in image_b64 else image_b64
+    raw = base64.b64decode(raw_b64)
+    if Image is None:
+        from PIL import Image as PILImage
+    else:
+        PILImage = Image
+    im = PILImage.open(io.BytesIO(raw)).convert("RGB")
+    rgb = np.array(im)
+    return rgb[:, :, ::-1].copy()
+
+
 def status_payload() -> dict:
     dtype = str(DTYPE).replace("torch.", "")
     backend = _ACTIVE.get("backend") or "pytorch"
@@ -1059,6 +1099,9 @@ def status_payload() -> dict:
         "peak_edit_rss_mb": _MEM.get("peak_edit_rss_mb") or 0,
         "last_generate_rss_mb": _MEM.get("last_generate_rss_mb") or 0,
         "last_edit_rss_mb": _MEM.get("last_edit_rss_mb") or 0,
+        "last_lineart_rss_mb": _MEM.get("last_lineart_rss_mb") or 0,
+        "peak_lineart_rss_mb": _MEM.get("peak_lineart_rss_mb") or 0,
+        "lineart": _lineart_status(),
         "edit_max_side": _edit_max_side(),
         "active_lora": _ACTIVE.get("active_lora"),
         "custom_model": _ACTIVE.get("custom_model"),
@@ -1162,6 +1205,51 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_png(img)
             except Exception as e:
                 self._send_json(500, {"error": f"sd-node /edit: {type(e).__name__}: {e}"})
+            return
+
+        if self.path == "/lineart":
+            try:
+                img_b64 = str(body.get("image_b64", "")).strip()
+                if not img_b64:
+                    self._send_json(400, {"error": "нужно исходное изображение"})
+                    return
+                detail = str(body.get("detail") or "normal")
+                long_side = int(body.get("long_side") or 1024)
+                long_side = max(512, min(1280, long_side))
+                lineart_mod = _load_lineart_module()
+                if not lineart_mod.weights_ready():
+                    self._send_json(503, {"error": "lineart model missing"})
+                    return
+                bgr = _decode_lineart_bgr(img_b64)
+                with _lock:
+                    result = lineart_mod.infer_lineart(bgr, detail=detail, long_side=long_side)
+                    snap = _rss_snapshot()
+                    _MEM["last_lineart_rss_mb"] = snap["rss_mb"]
+                    _MEM["peak_lineart_rss_mb"] = max(
+                        int(_MEM.get("peak_lineart_rss_mb") or 0), snap["rss_mb"], snap["hwm_mb"]
+                    )
+                    _release_request_memory()
+                if Image is None:
+                    from PIL import Image as PILImage
+                else:
+                    PILImage = Image
+                png = io.BytesIO()
+                PILImage.fromarray(result["gray"], mode="L").save(png, format="PNG")
+                self._send_json(
+                    200,
+                    {
+                        "image_b64": base64.b64encode(png.getvalue()).decode("ascii"),
+                        "model": result.get("model"),
+                        "kind": result.get("kind"),
+                        "seconds": result.get("seconds"),
+                        "rss_mb": snap["rss_mb"],
+                        "rss_delta_mb": result.get("rss_delta_mb"),
+                        "width": result.get("width"),
+                        "height": result.get("height"),
+                    },
+                )
+            except Exception as e:
+                self._send_json(500, {"error": f"sd-node /lineart: {type(e).__name__}: {e}"})
             return
 
         self.send_response(404)

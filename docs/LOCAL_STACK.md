@@ -4,7 +4,8 @@
 Всё крутится **на вашем сервере**:
 - **Чат / задачи** — Ollama (Q4)
 - **Голос TTS** — Piper (offline) → запас gTTS только если Piper нет
-- **Картинки** — только локальный `ayvia-sd-node` на `:7860` (`POST /generate`, `POST /edit`). Память CPU-ноды: [SD_NODE_MEMORY.md](SD_NODE_MEMORY.md)
+- **Картинки** — только локальный `ayvia-sd-node` на `:7860` (`POST /generate`, `POST /edit`, `POST /lineart`). Память CPU-ноды: [SD_NODE_MEMORY.md](SD_NODE_MEMORY.md)
+- **Раскраски** — learned line-art (`sk_model.pth`) через sd-node `/lineart`, старый контурный пайплайн только если весов нет. Веса: `bash deploy/fetch-lineart-models.sh`
 - **Браузер** — Playwright на сервере
 - **Поиск** — локальный SearXNG на `:8888` (`SEARXNG_URL`). Установка: [SEARXNG.md](SEARXNG.md). Google `/search` не используется.
 - **Аккаунты** — регистрация `/auth/register`, вход `/auth/login`, дальше `Authorization: Bearer <token>`

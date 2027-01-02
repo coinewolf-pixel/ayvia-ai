@@ -16,7 +16,8 @@ The unit then had only `MemoryMax=20G`. After restart the log showed `OpenVINO r
 - `/edit` working resolution is capped at 1024 px on CPU (`SD_EDIT_MAX_SIDE` can lower it; generate stays on the native 1216 SDXL bucket).
 - Generate and edit stay serialized on one lock. Image decode for `/edit` happens inside that lock.
 - After every request the node drops temporaries, runs `gc.collect()`, and `malloc_trim`.
-- `/status` reports `rss_mb`, `hwm_mb`, `peak_generate_rss_mb`, and `peak_edit_rss_mb`.
+- `/status` reports `rss_mb`, `hwm_mb`, `peak_generate_rss_mb`, `peak_edit_rss_mb`, and `peak_lineart_rss_mb`.
+- `POST /lineart` runs the ~17 MB Informative Drawings CPU annotator under the same lock. The weights stay loaded (`LINEART_KEEP_MODEL=1`). Fetch them with `bash deploy/fetch-lineart-models.sh`.
 
 ## systemd limits
 

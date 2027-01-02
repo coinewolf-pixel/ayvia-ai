@@ -34,6 +34,10 @@ fi
 if [ -f "$REPO_DIR/image_node/sd_node.py" ]; then
   cp -f "$REPO_DIR/image_node/sd_node.py" "$SD_DIR/sd_node.py"
   echo "[ok] sd_node.py from image_node (RealVisXL SDXL, optional HF LoRA)"
+  if [ -f "$REPO_DIR/image_node/lineart.py" ]; then
+    cp -f "$REPO_DIR/image_node/lineart.py" "$SD_DIR/lineart.py"
+    echo "[ok] lineart.py from image_node"
+  fi
 elif [ -f "$REPO_DIR/deploy/sd_node.py" ]; then
   cp -f "$REPO_DIR/deploy/sd_node.py" "$SD_DIR/sd_node.py"
   echo "[ok] sd_node.py from deploy/"
@@ -41,7 +45,11 @@ else
   echo "ERROR: нет $REPO_DIR/image_node/sd_node.py"
   exit 1
 fi
-mkdir -p "$SD_DIR/hf_models"
+mkdir -p "$SD_DIR/hf_models" "$SD_DIR/lineart_models"
+if [ -f "$REPO_DIR/deploy/fetch-lineart-models.sh" ]; then
+  LINEART_MODEL_DIR="$SD_DIR/lineart_models" SD_NODE_PYTHON="$SD_DIR/.venv_sd/bin/python" \
+    bash "$REPO_DIR/deploy/fetch-lineart-models.sh" || echo "WARNING: lineart weights will be fetched later"
+fi
 
 # .env
 {

@@ -890,6 +890,16 @@ def photo_to_coloring(
     detail = (detail or "normal").strip().lower()
     if detail not in DETAIL_PRESETS:
         detail = "normal"
+    try:
+        import coloring_lineart
+
+        lined = coloring_lineart.coloring_from_lineart(
+            image_input, detail=detail, line_weight=line_weight
+        )
+        if lined:
+            return lined
+    except Exception:
+        pass
     cfg = DETAIL_PRESETS[detail]
     src = _as_bgr(image_input)
     bgr = _resize_max(src, cfg["work"])
