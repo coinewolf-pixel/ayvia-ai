@@ -196,6 +196,6 @@ def test_frontend_reconnect_and_compact_history_hooks():
     assert "visibilitychange" in js
     assert "/media/" in js
     assert "chat_ok" in js
-    assert "app.js?v=20270101-2" in html
+    assert "app.js?v=20270101-3" in html
     assert "stopBtn" in js
     assert "retryBtn" in js

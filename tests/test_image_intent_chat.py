@@ -147,4 +147,4 @@ def test_frontend_retries_chat_and_reports_timeout():
     assert "netErrText" in js
     assert "Сервер долго не отвечает" in js
     assert "95000" in js
-    assert "app.js?v=20270101-2" in html
+    assert "app.js?v=20270101-3" in html

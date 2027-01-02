@@ -34,8 +34,8 @@ def test_task_viewer_markup_and_cache_bust():
     assert 'id="taskViewerEdit"' in html
     assert 'id="taskViewerOpenChat"' in html
     assert "Открыть чат задачи" in html
-    assert 'src="app.js?v=20270101-2"' in html
-    assert 'href="app.css?v=20270101-2"' in html
+    assert 'src="app.js?v=20270101-3"' in html
+    assert 'href="app.css?v=20270101-3"' in html
 
     assert "function showTask(taskId)" in js
     assert "openTaskViewerShell(" in js

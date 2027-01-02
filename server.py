@@ -285,6 +285,45 @@ _EDIT_PHOTO_RE = re.compile(
 )
 
 
+def _resolve_photo_edit(uid: str, body, text: str) -> tuple[bool, str | None, dict | None]:
+    """Return (should_edit, image, local_intent). Local ops may reuse the latest chat photo."""
+    import photo_ops
+
+    has_img = _has_image(getattr(body, "messages", None) or [])
+    intent = photo_ops.detect_edit_intent(text, has_image=has_img)
+    attached = _last_user_image(body.messages) if has_img else None
+    if intent and not attached:
+        attached = photo_ops.latest_chat_image(
+            body.messages, session_id=_session_id(body), user_id=uid,
+        )
+    wants = bool(attached) and (bool(intent) or (has_img and _wants_photo_edit(text)))
+    if intent and not attached and not _photo_op_needs_upload(text, intent):
+        intent = None
+    return wants, attached, intent
+
+
+def _photo_op_needs_upload(text: str, intent: dict | None) -> bool:
+    """Coloring always needs a photo. Write/add only intercept chat when the text is about an image."""
+    if not intent:
+        return False
+    if intent.get("op") == "photo_to_coloring":
+        return True
+    return bool(re.search(
+        r"(фото|картин|photo|image|снимк|նկար|на\s+н[её]м|on\s+(it|this|the\s+photo))",
+        text or "",
+        re.I,
+    ))
+
+
+def _queue_photo_edit(uid: str, body, text: str, image: str):
+    return _enqueue_bg(uid, body, "image_edit", {
+        "image": image,
+        "instruction": text,
+        "prompt": text,
+        "photo_model_id": getattr(body, "photo_model_id", None),
+    })
+
+
 def _wants_photo_edit(text: str) -> bool:
     t = (text or "").strip()
     if not t:
@@ -380,6 +419,25 @@ def chat_endpoint(body: ChatIn, user: dict = Depends(current_user)):
 
     has_img = _has_image(body.messages)
     caption = _image_caption(body.messages)
+    text = _last_user_text(body.messages)
+    wants_edit, edit_image_src, local_intent = _resolve_photo_edit(uid, body, text)
+    if local_intent and wants_edit and edit_image_src:
+        try:
+            import photo_ops
+            out = photo_ops.apply_photo_op(
+                edit_image_src, local_intent,
+                account_id=uid, photo_model_id=getattr(body, "photo_model_id", None),
+            )
+            out["type"] = "image"
+            out["ok"] = True
+            out["user_id"] = uid
+            sid = _persist_assistant(uid, body, text or caption, out)
+            out["session_id"] = sid
+            out["answer"] = out.get("answer") or "Готово."
+            out.pop("bytes", None)
+            return out
+        except Exception as e:
+            raise HTTPException(502, f"не удалось изменить картинку: {e}")
     try:
         msgs = prepare_image_messages(body.messages)
         try:
@@ -524,8 +582,8 @@ def edit_endpoint(body: EditIn, user: dict = Depends(current_user)):
         except Exception as e:
             raise HTTPException(502, f"не удалось поставить задачу: {e}")
     try:
-        from media import edit_image
-        out = edit_image(
+        import photo_ops
+        out = photo_ops.apply_photo_op(
             body.image, body.instruction,
             seed=body.seed, account_id=uid, photo_model_id=body.photo_model_id,
         )
@@ -846,20 +904,23 @@ def assistant_endpoint(body: AssistIn, user: dict = Depends(current_user)):
         screen_reply = _maybe_start_bot_screen_agent(uid, body, text)
         if screen_reply is not None:
             return screen_reply
+        wants_edit, attached, local_intent = _resolve_photo_edit(uid, body, text)
+        if wants_edit and attached:
+            try:
+                return _queue_photo_edit(uid, body, text, attached)
+            except ValueError as e:
+                raise HTTPException(400, str(e))
+            except Exception as e:
+                raise HTTPException(502, f"не удалось поставить задачу: {e}")
+        if local_intent and not attached and _photo_op_needs_upload(text, local_intent):
+            ans = "Пришли фото, и я сделаю это."
+            sid = _persist_assistant(uid, body, text, ans)
+            from voice_prefs import get_voice as user_voice
+            return {
+                "type": "chat", "answer": ans, "bot_id": body.bot_id,
+                "session_id": sid, "user_id": uid, "voice": user_voice(uid, body.bot_id),
+            }
         if _has_image(body.messages):
-            attached = _last_user_image(body.messages)
-            if attached and _wants_photo_edit(text):
-                try:
-                    return _enqueue_bg(uid, body, "image_edit", {
-                        "image": attached,
-                        "instruction": text,
-                        "prompt": text,
-                        "photo_model_id": body.photo_model_id,
-                    })
-                except ValueError as e:
-                    raise HTTPException(400, str(e))
-                except Exception as e:
-                    raise HTTPException(502, f"не удалось поставить задачу: {e}")
             answer = _safe_image_answer(uid, body, body.messages)
             sid = _persist_assistant(uid, body, _image_caption(body.messages, text), answer)
             from voice_prefs import get_voice as user_voice
@@ -887,20 +948,19 @@ def assistant_endpoint(body: AssistIn, user: dict = Depends(current_user)):
         except Exception as e:
             raise HTTPException(502, f"ошибка модели: {e}")
 
+    wants_edit, attached, local_intent = _resolve_photo_edit(uid, body, text)
+    if wants_edit and attached:
+        try:
+            return _queue_photo_edit(uid, body, text, attached)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        except Exception as e:
+            raise HTTPException(502, f"не удалось поставить задачу: {e}")
+    if local_intent and not attached and _photo_op_needs_upload(text, local_intent):
+        ans = "Пришли фото, и я сделаю это."
+        sid = _persist_assistant(uid, body, text, ans)
+        return {"type": "chat", "answer": ans, "session_id": sid, "user_id": uid}
     if _has_image(body.messages):
-        attached = _last_user_image(body.messages)
-        if attached and _wants_photo_edit(text):
-            try:
-                return _enqueue_bg(uid, body, "image_edit", {
-                    "image": attached,
-                    "instruction": text,
-                    "prompt": text,
-                    "photo_model_id": body.photo_model_id,
-                })
-            except ValueError as e:
-                raise HTTPException(400, str(e))
-            except Exception as e:
-                raise HTTPException(502, f"не удалось поставить задачу: {e}")
         ans = _safe_image_answer(uid, body, body.messages)
         sid = _persist_assistant(uid, body, _image_caption(body.messages, text), ans)
         return {"type": "chat", "answer": ans, "session_id": sid, "user_id": uid}

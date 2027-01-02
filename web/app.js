@@ -694,11 +694,33 @@
   function isDescribePhoto(text) {
     return /(опиши|что\s+(на|изображ)|describe|what('s| is)\s+(on|in)|анализ\s+фото|кто\s+(на|это)|где\s+на\s+фото)/i.test(text || "");
   }
+  function isLocalPhotoOp(text) {
+    return /(раскраск|раскрась|raskras|razkras|ներկիր|գունավորիր|напиши|napishi|надпись|գրիր|добав|dobav|avelacr|coloring\s*page|write\s+on)/i.test(text || "");
+  }
+  function lastChatImage() {
+    const src = historyMsgs || [];
+    for (let i = src.length - 1; i >= 0; i--) {
+      const c = src[i] && src[i].content;
+      if (Array.isArray(c)) {
+        for (let j = c.length - 1; j >= 0; j--) {
+          const p = c[j];
+          const url = p && p.type === "image_url" && p.image_url && p.image_url.url;
+          if (url) return url;
+        }
+      } else if (typeof c === "string" && c.indexOf("data:image") === 0) {
+        return c;
+      }
+    }
+    const imgs = document.querySelectorAll("#messages img");
+    if (imgs.length) return imgs[imgs.length - 1].currentSrc || imgs[imgs.length - 1].src;
+    return null;
+  }
   function shouldEditPhoto(text) {
     const t = (text || "").trim();
     if (!t) return !!editMode;
     if (isDescribePhoto(t)) return false;
     if (editMode) return true;
+    if (isLocalPhotoOp(t)) return true;
     if (/(измен|помен|замен|добав|убер|перекрас|сделай|фон|edit|удали|надень|надет|очки|шапк|achki|ochki|naden|nadet|shapku|glasses|wear|put on|remove|\badd\b)/i.test(t)) return true;
     if (/[?？]$/.test(t)) return false;
     if (/^(что|как|кто|где|зачем|почему|why|what|how|who)\b/i.test(t)) return false;
@@ -953,6 +975,7 @@
     const seq = ++sendSeq;
     setSending(true);
     let img = pendingImg;
+    if (!img && isLocalPhotoOp(text)) img = lastChatImage();
     if (img) {
       try { img = await compressDataUrl(img); }
       catch (e) {
@@ -971,6 +994,10 @@
       }
     }
     if (img && shouldEditPhoto(text)) {
+      historyMsgs.push({ role: "user", content: [
+        { type: "text", text: text || "правка фото" },
+        { type: "image_url", image_url: { url: img } },
+      ] });
       const b = bubble("ai", "");
       b.innerHTML = TYP + " ставлю правку фото в очередь…";
       try {
