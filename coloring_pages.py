@@ -926,7 +926,7 @@ def face_ink(bgr, faces):
 
 
 def hair_mask(bgr, gray, faces, person=None):
-    """Photo hair mass: dark relative to the forehead, including ponytails and curls."""
+    """Photo hair mass grown from the crown, including ponytails and curls."""
     h, w = gray.shape
     hair = np.zeros((h, w), np.uint8)
     blur = cv2.GaussianBlur(gray, (0, 0), 2.4)
@@ -938,8 +938,6 @@ def hair_mask(bgr, gray, faces, person=None):
         le, re = face["lms"][0], face["lms"][1]
         eye_y = int(min(float(le[1]), float(re[1])))
         eye_dist = float(np.linalg.norm(re - le))
-        # Forehead sits above the eyes. A close-up box that starts in the hair
-        # must not use the crown as the skin reference.
         fy0 = max(0, eye_y - int(0.28 * eye_dist))
         fy1 = max(fy0 + 2, eye_y - int(0.10 * eye_dist))
         fx0 = max(0, int(min(float(le[0]), float(re[0])) + 0.12 * eye_dist))
@@ -949,12 +947,10 @@ def hair_mask(bgr, gray, faces, person=None):
             fore = blur[max(0, y0 + int(0.18 * fh)): min(h, y0 + int(0.32 * fh)),
                         max(0, x0 + int(0.30 * fw)): min(w, x1 - int(0.30 * fw))]
         ref = float(np.median(fore)) if fore.size else 120.0
-        # Sample the crown. Dark-pixel ratio survives bright background and
-        # forehead spill that pull a median or high percentile upward.
-        cx0 = max(0, x0 + int(0.22 * fw))
-        cx1 = min(w, x1 - int(0.22 * fw))
-        cy0 = max(0, min(y0 - int(0.18 * fh), eye_y - int(0.72 * eye_dist)))
-        cy1 = max(cy0 + 2, eye_y - int(0.18 * eye_dist))
+        cx0 = max(0, x0 + int(0.18 * fw))
+        cx1 = min(w, x1 - int(0.18 * fw))
+        cy0 = max(0, min(y0 - int(0.22 * fh), eye_y - int(0.78 * eye_dist)))
+        cy1 = max(cy0 + 2, eye_y - int(0.16 * eye_dist))
         crown_probe = blur[cy0:cy1, cx0:cx1]
         if person is not None and crown_probe.size:
             pm = person[cy0:cy1, cx0:cx1]
@@ -969,60 +965,100 @@ def hair_mask(bgr, gray, faces, person=None):
         if dark_ratio < 0.16 and crown_dark >= ref - 14.0:
             continue
         zone = np.zeros((h, w), np.uint8)
-        # Crown and temples. Close-up boxes already cover the hair.
-        zone[0: min(h, max(y1, eye_y + int(0.55 * fh))), max(0, x0 - int(0.55 * fw)): min(w, x1 + int(0.55 * fw))] = 1
-        # Hanging hair stays in the side columns, off the shirt.
-        hang0 = min(h - 1, max(0, min(y1, eye_y + int(0.70 * eye_dist))))
-        hang1 = min(h, max(y1, eye_y + int(1.35 * eye_dist)) + int(0.35 * fh))
-        zone[hang0:hang1, max(0, x0 - int(0.72 * fw)): min(w, x0 + int(0.18 * fw))] = 1
-        zone[hang0:hang1, max(0, x1 - int(0.18 * fw)): min(w, x1 + int(0.72 * fw))] = 1
-        # Hair is darker than forehead skin and usually low-chroma. Saturated
-        # cloth such as a maroon shirt must not join the hair mass.
-        thr = min(138.0, max(crown_dark + 28.0, ref - 18.0))
-        low_chroma = (hsv[:, :, 1] < 92) | (blur <= 46)
-        local = ((blur <= thr) & (zone > 0) & (low_chroma) & ((skin == 0) | (blur <= ref - 34.0))).astype(np.uint8)
-        crown_band = np.zeros((h, w), np.uint8)
-        crown_band[0: max(1, eye_y - int(0.04 * eye_dist)), max(0, x0 - int(0.28 * fw)): min(w, x1 + int(0.28 * fw))] = 1
-        local = np.maximum(local, ((blur <= max(28.0, ref - 20.0)) & (crown_band > 0) & (zone > 0) & (low_chroma)).astype(np.uint8))
-        # Keep photographed forehead skin out of the hair mass so the hairline
-        # follows the picture instead of a punched ellipse.
-        face_skin = np.zeros((h, w), np.uint8)
+        zone[0: min(h, max(y1, eye_y + int(0.62 * fh))), max(0, x0 - int(0.62 * fw)): min(w, x1 + int(0.62 * fw))] = 1
+        hang0 = min(h - 1, max(0, eye_y + int(0.35 * eye_dist)))
+        hang1 = min(h, max(y1 + int(0.15 * fh), eye_y + int(1.85 * eye_dist)))
+        zone[hang0:hang1, max(0, x0 - int(0.85 * fw)): min(w, x0 + int(0.22 * fw))] = 1
+        zone[hang0:hang1, max(0, x1 - int(0.22 * fw)): min(w, x1 + int(0.85 * fw))] = 1
+        # Grow from the darkest crown pixels so highlighted hair still joins.
+        grow_thr = min(168.0, max(crown_dark + 46.0, ref - 8.0))
+        seed_thr = min(grow_thr - 8.0, max(36.0, min(crown_dark + 18.0, ref - 28.0)))
+        cloth = (hsv[:, :, 1] >= 78) & (blur > 48)
+        inner = np.zeros((h, w), np.uint8)
         cv2.ellipse(
-            face_skin,
-            ((x0 + x1) // 2, int(min(h - 1, eye_y + 0.42 * eye_dist))),
-            (max(6, int(0.42 * fw)), max(6, int(0.62 * eye_dist))),
+            inner,
+            ((x0 + x1) // 2, int(min(h - 1, eye_y + 0.48 * eye_dist))),
+            (max(6, int(0.40 * fw)), max(6, int(0.58 * eye_dist))),
             0, 0, 360, 1, -1,
         )
-        local[(face_skin > 0) & (skin > 0) & (blur > ref - 28.0)] = 0
-        local[(face_skin > 0) & (blur > ref - 16.0)] = 0
+        allow = (
+            (zone > 0)
+            & (blur <= grow_thr)
+            & (~cloth)
+            & ((skin == 0) | (blur <= ref - 36.0))
+            & ~((inner > 0) & (blur > ref - 22.0))
+        )
+        # Brows and lashes are dark, but they are not the hair mass.
+        brow_band = np.zeros((h, w), np.uint8)
+        brow_band[max(0, eye_y - int(0.16 * eye_dist)): min(h, eye_y + int(0.16 * eye_dist)),
+                  max(0, x0 + int(0.08 * fw)): min(w, x1 - int(0.08 * fw))] = 1
+        allow[brow_band > 0] = False
+        seed = allow & (blur <= seed_thr)
+        crown = np.zeros((h, w), np.uint8)
+        crown[0: min(h, eye_y - int(0.02 * eye_dist)), max(0, x0 - int(0.40 * fw)): min(w, x1 + int(0.40 * fw))] = 1
+        seed = seed & (crown > 0)
+        if int(seed.sum()) < 12:
+            seed = allow & (crown > 0) & (blur <= grow_thr - 6.0)
+        grown = seed.astype(np.uint8)
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+        for _ in range(18):
+            nxt = cv2.dilate(grown, kernel)
+            nxt[allow == 0] = 0
+            if int(nxt.sum()) == int(grown.sum()):
+                break
+            grown = nxt
+        # Ponytails can sit apart from the crown. Keep dark side hair that
+        # touches the head, without flooding the shirt.
+        side = np.zeros((h, w), np.uint8)
+        side[hang0:hang1, max(0, x0 - int(0.85 * fw)): min(w, x0 + int(0.28 * fw))] = 1
+        side[hang0:hang1, max(0, x1 - int(0.28 * fw)): min(w, x1 + int(0.85 * fw))] = 1
+        side_seed = ((side > 0) & (blur <= min(grow_thr, ref - 24.0)) & (~cloth) & (skin == 0)).astype(np.uint8)
+        side_grown = side_seed.copy()
+        for _ in range(10):
+            nxt = cv2.dilate(side_grown, kernel)
+            nxt[(side == 0) | (blur > grow_thr) | cloth | (skin > 0)] = 0
+            if int(nxt.sum()) == int(side_grown.sum()):
+                break
+            side_grown = nxt
+        head_touch = cv2.dilate(
+            ((grown > 0) | ((inner == 0) & (zone > 0) & (np.arange(h)[:, None] < y1))).astype(np.uint8),
+            np.ones((25, 25), np.uint8),
+        )
+        # Keep a ponytail only when it reaches the head.
+        n_side, cc_side, stats_side, _ = cv2.connectedComponentsWithStats(side_grown, 8)
+        for i in range(1, n_side):
+            if int(stats_side[i, cv2.CC_STAT_AREA]) < max(24, int(0.003 * fw * fh)):
+                continue
+            if np.any((cc_side == i) & (head_touch > 0)):
+                grown[cc_side == i] = 1
         if person is not None:
-            local = local & cv2.dilate(person, np.ones((21, 21), np.uint8))
+            grown = grown & cv2.dilate(person, np.ones((31, 31), np.uint8))
         close_k = 21 if eye_dist > 90 else 13
-        local = cv2.morphologyEx(local, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (close_k, close_k)), iterations=2)
-        local = cv2.morphologyEx(local, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
-        sm = cv2.GaussianBlur(local.astype(np.float32), (0, 0), 2.8)
-        local = (sm >= 0.42).astype(np.uint8)
-        # Fill only small interior gaps. Do not flood the face into a helmet.
-        filled = photo_ops._fill_holes(local)
-        gap = (filled > 0) & (local == 0)
+        grown = cv2.morphologyEx(grown, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (close_k, close_k)), iterations=2)
+        grown = cv2.morphologyEx(grown, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
+        sm = cv2.GaussianBlur(grown.astype(np.float32), (0, 0), 2.6)
+        grown = (sm >= 0.42).astype(np.uint8)
+        filled = photo_ops._fill_holes(grown)
+        gap = (filled > 0) & (grown == 0)
         if np.any(gap):
             n_gap, cc_gap, stats_gap, _ = cv2.connectedComponentsWithStats(gap.astype(np.uint8), 8)
             for i in range(1, n_gap):
-                if int(stats_gap[i, cv2.CC_STAT_AREA]) <= max(80, int(0.012 * fw * fh)):
-                    local[cc_gap == i] = 1
-        # A beard or shirt connected through the sideburns is not hair.
+                if int(stats_gap[i, cv2.CC_STAT_AREA]) <= max(90, int(0.018 * fw * fh)):
+                    grown[cc_gap == i] = 1
+        # Beard and mouth stay out of the hair mass. Side hair may hang lower.
         mouth_y = int((float(face["lms"][3][1]) + float(face["lms"][4][1])) / 2)
-        below = np.arange(h)[:, None] > max(mouth_y, eye_y + int(0.85 * eye_dist))
-        inside = (np.arange(w)[None, :] >= x0 + int(0.16 * fw)) & (np.arange(w)[None, :] <= x1 - int(0.16 * fw))
-        local[below & inside] = 0
-        crown = np.zeros((h, w), np.uint8)
-        crown[0: min(h, eye_y + int(0.06 * fh)), max(0, x0 - int(0.55 * fw)): min(w, x1 + int(0.55 * fw))] = 1
-        n, cc, stats, _ = cv2.connectedComponentsWithStats(local, 8)
-        kept = np.zeros_like(local)
+        chin_cut = max(mouth_y - int(0.04 * eye_dist), eye_y + int(0.70 * eye_dist))
+        inside = (np.arange(w)[None, :] >= x0 + int(0.10 * fw)) & (np.arange(w)[None, :] <= x1 - int(0.10 * fw))
+        grown[(np.arange(h)[:, None] > chin_cut) & inside] = 0
+        grown[(inner > 0) & (skin > 0) & (blur > ref - 30.0)] = 0
+        n, cc, stats, _ = cv2.connectedComponentsWithStats(grown, 8)
+        kept = np.zeros_like(grown)
+        head = np.zeros((h, w), np.uint8)
+        head[0: min(h, y1 + int(0.08 * fh)), max(0, x0 - int(0.50 * fw)): min(w, x1 + int(0.50 * fw))] = 1
         for i in range(1, n):
             if int(stats[i, cv2.CC_STAT_AREA]) < max(30, int(0.004 * fw * fh)):
                 continue
-            if np.any((cc == i) & (crown > 0)):
+            if np.any((cc == i) & ((crown > 0) | (head > 0))):
                 kept[cc == i] = 1
         hair = np.maximum(hair, kept)
     return hair
@@ -1041,9 +1077,9 @@ def hair_ink(bgr, gray, faces, person):
         eye_y = int(min(float(le[1]), float(re[1])))
         eye_dist = float(np.linalg.norm(re - le))
         local = hair.copy()
-        # Draw the photographed hair boundary, including the inner hair-face
-        # edge. Filling the face first turns that edge into a helmet.
-        draw_smooth_outline(ink, local, max(40, int(0.008 * fw * fh)), 2, holes=True)
+        # Outer hair silhouette plus the photographed hairline. Hole contours
+        # turn gaps in the mask into jagged inner-face edges.
+        draw_smooth_outline(ink, local, max(40, int(0.008 * fw * fh)), 2, holes=False)
         hairline = []
         x_left = max(0, int(min(float(le[0]), float(re[0])) - 0.28 * eye_dist))
         x_right = min(w - 1, int(max(float(le[0]), float(re[0])) + 0.28 * eye_dist))
@@ -1186,7 +1222,14 @@ def clothing_ink(bgr, person, faces):
         texture = float(np.median(high[cloth_probe]))
         n_reg, _, _, _ = cv2.connectedComponentsWithStats((regions > 0).astype(np.uint8), 8)
         # Repeating cloth such as plaid is texture, not a printable region.
-        textured = texture >= 3.6 or n_reg > 8
+        # Stripe energy: repeating horizontal or vertical cloth is texture.
+        cloth_u8 = cloth_probe.astype(np.uint8)
+        gx = np.abs(cv2.Sobel(raw_gray, cv2.CV_32F, 1, 0, ksize=3))
+        gy = np.abs(cv2.Sobel(raw_gray, cv2.CV_32F, 0, 1, ksize=3))
+        stripe = 0.0
+        if np.any(cloth_probe):
+            stripe = float(max(np.median(gx[cloth_probe]), np.median(gy[cloth_probe])))
+        textured = texture >= 3.2 or n_reg > 8 or stripe >= 11.0
         if textured:
             # Plaid seams are texture. Keep the collar and large prints only.
             regions[:] = 0
@@ -1225,10 +1268,16 @@ def clothing_ink(bgr, person, faces):
     blobs.sort(reverse=True)
     # Repeating similar blobs are plaid squares, not a printed graphic.
     if len(blobs) >= 3 and blobs[0][0] < 2.2 * blobs[1][0]:
-        blobs = [item for item in blobs if item[0] >= max(1400, int(0.03 * h * w))]
         textured = True
         regions[:] = 0
-    keep_n = 2 if textured else 3
+        blobs = []
+    elif textured:
+        # Keep one unique print, such as a heart or race bib. Drop leftover weave.
+        if blobs and (len(blobs) == 1 or blobs[0][0] >= 2.3 * blobs[1][0]) and blobs[0][0] >= max(1100, int(0.018 * h * w)):
+            blobs = blobs[:1]
+        else:
+            blobs = []
+    keep_n = 1 if textured else 3
     for _area, i in blobs[:keep_n]:
         draw_smooth_outline(g_ink, (cc == i).astype(np.uint8), 40, 2)
     ink = np.maximum(regions, neck)

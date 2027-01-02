@@ -222,6 +222,33 @@ def _lid_curves_from_photo(roi, mid, eye_dist):
     return upper, lower, valid
 
 
+def _tight_lid_fallback(blur, gy, ix, iy, ir, eye_dist):
+    """Follow lids in a short band around the iris when the dark opening is weak."""
+    h, w = blur.shape
+    rw = max(10, int(0.26 * eye_dist))
+    x0, x1 = max(0, ix - rw), min(w, ix + rw)
+    up_span = max(4, int(0.08 * eye_dist))
+    lo_span = max(3, int(0.07 * eye_dist))
+    uy0 = max(0, iy - ir - up_span)
+    uy1 = max(uy0 + 2, iy - max(1, ir // 3))
+    ly0 = min(h - 2, iy + max(1, ir // 3))
+    ly1 = min(h, iy + ir + lo_span)
+    if x1 - x0 < 8 or uy1 - uy0 < 2 or ly1 - ly0 < 2:
+        return None
+    up_roi = blur[uy0:uy1, x0:x1]
+    lo_roi = blur[ly0:ly1, x0:x1]
+    up_cost = up_roi.astype(np.float32) + 0.22 * np.maximum(0.0, -gy[uy0:uy1, x0:x1])
+    lo_cost = lo_roi.astype(np.float32) + 0.22 * np.maximum(0.0, gy[ly0:ly1, x0:x1])
+    upper = smooth_ys(viterbi_ridge(up_cost, 3.2, 1), 14) + uy0
+    lower = smooth_ys(viterbi_ridge(lo_cost, 3.2, 1), 14) + ly0
+    for x in range(len(upper)):
+        upper[x] = int(np.clip(upper[x], max(0, iy - ir - up_span), iy - max(1, ir // 4)))
+        lower[x] = int(np.clip(lower[x], iy + max(1, ir // 4), min(h - 1, iy + ir + lo_span)))
+        if lower[x] < upper[x] + 2:
+            lower[x] = min(h - 1, upper[x] + 2)
+    return upper, lower, x0
+
+
 def lids_and_iris(gray, face):
     """Trace photographed lids around the iris. Search bands stay on the eye."""
     h, w = gray.shape
@@ -233,49 +260,40 @@ def lids_and_iris(gray, face):
     thick = 2 if eye_dist >= 70 else 1
     for eye in (le, re):
         ix, iy, ir = iris_center(blur, eye, eye_dist)
-        rw = max(10, int(0.26 * eye_dist))
+        rw = max(12, int(0.30 * eye_dist))
+        rh = max(8, int(0.17 * eye_dist))
         x0, x1 = max(0, ix - rw), min(w, ix + rw)
-        up_span = max(4, int(0.11 * eye_dist))
-        lo_span = max(3, int(0.09 * eye_dist))
-        uy0 = max(0, iy - ir - up_span)
-        uy1 = max(uy0 + 2, iy - max(1, ir // 3))
-        ly0 = min(h - 2, iy + max(1, ir // 3))
-        ly1 = min(h, iy + ir + lo_span)
-        if x1 - x0 < 8 or uy1 - uy0 < 2 or ly1 - ly0 < 2:
+        y0, y1 = max(0, iy - rh), min(h, iy + rh)
+        roi = blur[y0:y1, x0:x1]
+        if roi.shape[0] < 6 or roi.shape[1] < 8:
             continue
-        up_roi = blur[uy0:uy1, x0:x1]
-        lo_roi = blur[ly0:ly1, x0:x1]
-        up_gy = gy[uy0:uy1, x0:x1]
-        lo_gy = gy[ly0:ly1, x0:x1]
-        # Upper lid is a dark ridge. Keep the cost from climbing into the brow.
-        up_cost = up_roi.astype(np.float32) + 0.22 * np.maximum(0.0, -up_gy)
-        # Prefer the lower edge of the upper-lid band so lashes stay on the lid.
-        up_cost = up_cost - 0.08 * np.linspace(0, 1, up_roi.shape[0], dtype=np.float32)[:, None] * 40.0
-        lo_cost = lo_roi.astype(np.float32) + 0.22 * np.maximum(0.0, lo_gy)
-        lo_cost = lo_cost - 0.08 * np.linspace(1, 0, lo_roi.shape[0], dtype=np.float32)[:, None] * 40.0
-        upper = smooth_ys(viterbi_ridge(up_cost, 2.8, 2), 12) + uy0
-        lower = smooth_ys(viterbi_ridge(lo_cost, 2.8, 2), 12) + ly0
-        # Keep the opening around the photographed iris.
-        for x in range(len(upper)):
-            upper[x] = int(np.clip(upper[x], max(0, iy - ir - up_span), iy - max(1, ir // 4)))
-            lower[x] = int(np.clip(lower[x], iy + max(1, ir // 4), min(h - 1, iy + ir + lo_span)))
-            if lower[x] < upper[x] + 2:
-                lower[x] = min(h - 1, upper[x] + 2)
+        curves = _lid_curves_from_photo(roi, iy - y0, eye_dist)
+        if curves is not None:
+            upper, lower, valid = curves
+            upper = smooth_ys(upper, 14) + y0
+            lower = smooth_ys(lower, 14) + y0
+        else:
+            fallback = _tight_lid_fallback(blur, gy, ix, iy, ir, eye_dist)
+            if fallback is None:
+                continue
+            upper, lower, x0 = fallback
+            valid = np.ones(len(upper), bool)
+            x1 = x0 + len(upper)
         cx_local = int(np.clip(ix - x0, 0, len(upper) - 1))
-        half = max(7, int(0.22 * eye_dist))
+        half = max(8, int(0.24 * eye_dist))
         a = max(0, cx_local - half)
         b = min(len(upper) - 1, cx_local + half)
-        # Drop corners whose opening is only a dark lash tick.
         open_h = lower.astype(np.int32) - upper.astype(np.int32)
         mid_open = int(np.median(open_h[max(0, cx_local - 3): min(len(open_h), cx_local + 4)]))
-        while a < cx_local - 4 and open_h[a] < max(2, int(0.45 * mid_open)):
+        min_open = max(2, int(0.38 * max(2, mid_open)))
+        while a < cx_local - 4 and (open_h[a] < min_open or (a < len(valid) and not valid[min(a, len(valid) - 1)])):
             a += 1
-        while b > cx_local + 4 and open_h[b] < max(2, int(0.45 * mid_open)):
+        while b > cx_local + 4 and (open_h[b] < min_open or (b < len(valid) and not valid[min(b, len(valid) - 1)])):
             b -= 1
         if b - a < 6:
             a, b = max(0, cx_local - half), min(len(upper) - 1, cx_local + half)
         span = max(1, b - a)
-        taper = max(3, int(0.14 * span))
+        taper = max(3, int(0.16 * span))
         upper = upper.copy()
         lower = lower.copy()
         for x in range(a, b + 1):
@@ -370,14 +388,26 @@ def iris_from_photo(blur, eye, eye_dist):
     blob = _iris_blob(roi, cx - x0, cy - y0, eye_dist)
     if blob is None:
         return ink
+    # Lashes make a tall blob. Open it so the iris stays compact.
+    opened = cv2.morphologyEx(blob, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
+    if int(opened.sum()) >= 4:
+        blob = opened
     contours, _ = cv2.findContours(blob * 255, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
     if not contours:
         return ink
     cnt = max(contours, key=cv2.contourArea)
     if len(cnt) >= 5:
         (ex, ey), (aw, ah), ang = cv2.fitEllipse(cnt)
-        rx = int(np.clip(round(aw / 2), 2, max(2, int(0.11 * eye_dist))))
-        ry = int(np.clip(round(ah / 2), 2, max(2, int(0.09 * eye_dist))))
+        # A lash-stretched fit is not an iris. Keep a round photographed iris.
+        if max(aw, ah) > 1.45 * max(1.0, min(aw, ah)):
+            rad = 0.5 * min(aw, ah)
+            aw = ah = max(4.0, rad * 2.0)
+            ang = 0.0
+            ys, xs = np.where(blob > 0)
+            if ys.size:
+                ex, ey = float(xs.mean()), float(ys.mean())
+        rx = int(np.clip(round(aw / 2), 2, max(2, int(0.085 * eye_dist))))
+        ry = int(np.clip(round(ah / 2), 2, max(2, int(0.085 * eye_dist))))
         cv2.ellipse(ink, (int(round(ex + x0)), int(round(ey + y0))), (rx, ry), ang, 0, 360, 1, 1)
         pupil = blob.copy()
         vals = roi[blob > 0]
@@ -581,17 +611,22 @@ def mouth_curves(gray, face):
             if abs(y - sy) > reach:
                 up[y, x] += 50
                 lo[y, x] += 50
-    upper = smooth_ys(viterbi_ridge(up, 2.2, 2), 6)
-    lower = smooth_ys(viterbi_ridge(lo, 2.2, 2), 6)
-    cv2.polylines(ink, [poly(upper)], False, 1, thick, lineType=cv2.LINE_AA)
-    cv2.polylines(ink, [poly(lower)], False, 1, thick, lineType=cv2.LINE_AA)
+    upper = smooth_ys(viterbi_ridge(up, 2.2, 2), 8)
+    lower = smooth_ys(viterbi_ridge(lo, 2.2, 2), 8)
+    # Keep the lips on the photographed mouth, not the cheek crease.
+    left = int(np.clip(min(float(lm[0]), float(rm[0])) - x0 - 0.04 * eye_dist, 0, roi.shape[1] - 1))
+    right = int(np.clip(max(float(lm[0]), float(rm[0])) - x0 + 0.04 * eye_dist, 0, roi.shape[1] - 1))
+    if right - left < 8:
+        left, right = 0, roi.shape[1] - 1
+    draw_span(ink, upper, x0, y0, left, right, thick)
+    draw_span(ink, lower, x0, y0, left, right, thick)
     seam_vals = np.array([roi[int(seam[x]), x] for x in range(len(seam))])
     lip_vals = np.array([
         roi[int(np.clip((upper[x] + lower[x]) // 2, 0, roi.shape[0] - 1)), x]
         for x in range(len(upper))
     ])
     if float(np.median(lip_vals) - np.median(seam_vals)) > 7:
-        cv2.polylines(ink, [poly(seam)], False, 1, thick, lineType=cv2.LINE_AA)
+        draw_span(ink, seam, x0, y0, left, right, thick)
     return ink
 
 
@@ -601,19 +636,19 @@ def nose_curves(gray, face):
     le, re = face["lms"][0], face["lms"][1]
     eye_dist = float(np.linalg.norm(re - le))
     nx, ny = [int(round(float(v))) for v in face["lms"][2]]
-    fh = max(8, face["box"][3] - face["box"][1])
     blur = cv2.GaussianBlur(gray, (0, 0), 1.0)
+    thick = 2 if eye_dist >= 70 else 1
     for side in (-1, 1):
         cx = nx + int(side * 0.09 * eye_dist)
-        cy = ny + int(0.025 * fh)
-        rw, rh = max(4, int(0.08 * eye_dist)), max(3, int(0.045 * fh))
+        cy = ny + int(0.03 * eye_dist)
+        rw, rh = max(4, int(0.075 * eye_dist)), max(3, int(0.055 * eye_dist))
         x0, x1 = max(0, cx - rw), min(w, cx + rw)
         y0, y1 = max(0, cy - rh), min(h, cy + rh)
         roi = blur[y0:y1, x0:x1]
         if roi.size < 8:
             continue
         dark = (roi <= int(np.percentile(roi, 28))).astype(np.uint8)
-        n, cc, stats, _ = cv2.connectedComponentsWithStats(dark, 8)
+        n, cc, stats, cents = cv2.connectedComponentsWithStats(dark, 8)
         best = None
         for i in range(1, n):
             area = int(stats[i, cv2.CC_STAT_AREA])
@@ -621,18 +656,18 @@ def nose_curves(gray, face):
                 best = (area, i)
         if best is None:
             continue
-        contours, _ = cv2.findContours((cc == best[1]).astype(np.uint8) * 255, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
-        if not contours:
+        bw = int(stats[best[1], cv2.CC_STAT_WIDTH])
+        bh = int(stats[best[1], cv2.CC_STAT_HEIGHT])
+        if bw > 0.90 * roi.shape[1] or bh > 0.90 * roi.shape[0]:
             continue
-        cnt = max(contours, key=cv2.contourArea)
-        # Trace a compact photographed nostril. Large blobs become boxes.
-        area = abs(cv2.contourArea(cnt))
-        _x, _y, bw, bh = cv2.boundingRect(cnt)
-        if 3 <= area <= 0.42 * roi.size and bw <= 0.85 * roi.shape[1] and bh <= 0.85 * roi.shape[0]:
-            cnt = cnt + np.array([[[x0, y0]]])
-            cv2.drawContours(ink, [cnt], -1, 1, 1 if eye_dist < 90 else 2)
+        # A compact photographed nostril, not the raw dark blob outline.
+        rx = int(np.clip(round(0.42 * bw), 2, max(2, int(0.045 * eye_dist))))
+        ry = int(np.clip(round(0.38 * bh), 1, max(2, int(0.032 * eye_dist))))
+        px = int(round(float(cents[best[1]][0]) + x0))
+        py = int(round(float(cents[best[1]][1]) + y0))
+        cv2.ellipse(ink, (px, py), (rx, ry), 0, 0, 360, 1, thick)
     gy = np.abs(cv2.Sobel(blur, cv2.CV_32F, 0, 1, ksize=3))
-    by0, by1 = max(0, ny - int(0.01 * fh)), min(h, ny + int(0.075 * fh))
+    by0, by1 = max(0, ny - int(0.01 * eye_dist)), min(h, ny + int(0.08 * eye_dist))
     bx0, bx1 = max(0, nx - int(0.16 * eye_dist)), min(w, nx + int(0.16 * eye_dist))
     band = gy[by0:by1, bx0:bx1]
     thick = 2 if eye_dist >= 70 else 1
