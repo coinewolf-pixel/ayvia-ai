@@ -161,40 +161,63 @@ def lids_and_iris(gray, face):
             for x in range(a, b + 1):
                 yu = y0 + int(min(upper[x], lower[x]))
                 yl = y0 + int(max(upper[x], lower[x]))
-                mask[max(0, yu - 1): min(h, yl + 2), x0 + x] = 1
+                # Keep a visible iris even when the photographed lids are close.
+                pad = 2 if (yl - yu) < 4 else 1
+                mask[max(0, yu - pad): min(h, yl + pad + 1), x0 + x] = 1
             iris[mask == 0] = 0
             ink = np.maximum(ink, iris)
     return ink
+
+
+def _iris_blob(roi, lx, ly, eye_dist):
+    """Grow the photographed iris from the darkest pixel near the eye landmark."""
+    if roi.size < 10:
+        return None
+    yy, xx = np.ogrid[: roi.shape[0], : roi.shape[1]]
+    near = (xx - lx) ** 2 + (yy - ly) ** 2 <= (0.12 * eye_dist) ** 2
+    if not np.any(near):
+        return None
+    masked = roi.astype(np.int16).copy()
+    masked[~near] = 255
+    seed_y, seed_x = np.unravel_index(int(np.argmin(masked)), masked.shape)
+    seed_val = int(roi[seed_y, seed_x])
+    limit_w = max(4, int(0.20 * eye_dist))
+    limit_h = max(3, int(0.18 * eye_dist))
+    blob = None
+    for extra in (10, 16, 22, 28):
+        dark = (roi <= min(250, seed_val + extra)).astype(np.uint8)
+        n, cc, stats, _ = cv2.connectedComponentsWithStats(dark, 8)
+        label = int(cc[seed_y, seed_x])
+        if label <= 0:
+            continue
+        ww = int(stats[label, cv2.CC_STAT_WIDTH])
+        hh = int(stats[label, cv2.CC_STAT_HEIGHT])
+        area = int(stats[label, cv2.CC_STAT_AREA])
+        if area < 4:
+            continue
+        if ww > limit_w or hh > limit_h:
+            if blob is not None:
+                break
+            continue
+        blob = (cc == label).astype(np.uint8)
+        if ww >= 0.07 * eye_dist and hh >= 0.045 * eye_dist:
+            break
+    return blob
 
 
 def iris_from_photo(blur, eye, eye_dist):
     h, w = blur.shape
     ink = np.zeros((h, w), np.uint8)
     cx, cy = int(round(float(eye[0]))), int(round(float(eye[1])))
-    rw, rh = max(6, int(0.16 * eye_dist)), max(4, int(0.12 * eye_dist))
+    rw, rh = max(8, int(0.18 * eye_dist)), max(6, int(0.14 * eye_dist))
     x0, x1 = max(0, cx - rw), min(w, cx + rw)
     y0, y1 = max(0, cy - rh), min(h, cy + rh)
     roi = blur[y0:y1, x0:x1]
     if roi.size < 10:
         return ink
-    dark = (roi <= int(np.percentile(roi, 26))).astype(np.uint8)
-    n, cc, stats, cents = cv2.connectedComponentsWithStats(dark, 8)
-    best = None
-    lx, ly = cx - x0, cy - y0
-    for i in range(1, n):
-        area = int(stats[i, cv2.CC_STAT_AREA])
-        ww, hh = int(stats[i, cv2.CC_STAT_WIDTH]), int(stats[i, cv2.CC_STAT_HEIGHT])
-        if area < 3 or ww > 0.24 * eye_dist or hh > 0.20 * eye_dist:
-            continue
-        dist = ((float(cents[i][0]) - lx) ** 2 + (float(cents[i][1]) - ly) ** 2) ** 0.5
-        if dist > 0.16 * eye_dist:
-            continue
-        score = area - 5.0 * dist
-        if best is None or score > best[0]:
-            best = (score, i)
-    if best is None:
+    blob = _iris_blob(roi, cx - x0, cy - y0, eye_dist)
+    if blob is None:
         return ink
-    blob = (cc == best[1]).astype(np.uint8)
     contours, _ = cv2.findContours(blob * 255, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
     if not contours:
         return ink
@@ -204,7 +227,26 @@ def iris_from_photo(blur, eye, eye_dist):
         rx = int(np.clip(round(aw / 2), 2, max(2, int(0.11 * eye_dist))))
         ry = int(np.clip(round(ah / 2), 2, max(2, int(0.09 * eye_dist))))
         cv2.ellipse(ink, (int(round(ex + x0)), int(round(ey + y0))), (rx, ry), ang, 0, 360, 1, 1)
-        cv2.circle(ink, (int(round(ex + x0)), int(round(ey + y0))), max(1, min(rx, ry) // 2), 1, 1)
+        pupil = blob.copy()
+        vals = roi[blob > 0]
+        if vals.size:
+            pupil[roi > int(np.percentile(vals, 38))] = 0
+        pn, pcc, pstats, pcents = cv2.connectedComponentsWithStats(pupil, 8)
+        best_p = None
+        for i in range(1, pn):
+            area = int(pstats[i, cv2.CC_STAT_AREA])
+            if area < 2:
+                continue
+            dist = ((float(pcents[i][0]) - (ex)) ** 2 + (float(pcents[i][1]) - (ey)) ** 2) ** 0.5
+            if best_p is None or dist < best_p[0]:
+                best_p = (dist, i)
+        if best_p is not None:
+            px = int(round(float(pcents[best_p[1]][0]) + x0))
+            py = int(round(float(pcents[best_p[1]][1]) + y0))
+            pr = max(1, min(rx, ry) // 2)
+            cv2.circle(ink, (px, py), pr, 1, 1)
+        else:
+            cv2.circle(ink, (int(round(ex + x0)), int(round(ey + y0))), max(1, min(rx, ry) // 2), 1, 1)
     else:
         cnt = cnt + np.array([[[x0, y0]]])
         cv2.drawContours(ink, [cnt], -1, 1, 1)
@@ -303,6 +345,24 @@ def mouth_curves(gray, face):
     ])
     if float(np.median(lip_vals) - np.median(seam_vals)) > 7:
         cv2.polylines(ink, [poly(seam)], False, 1, 1, lineType=cv2.LINE_8)
+    # A photographed smile shows a bright teeth band between the lips.
+    teeth = np.zeros(roi.shape, np.uint8)
+    bright = int(np.percentile(roi, 78))
+    for x in range(roi.shape[1]):
+        yu = int(min(upper[x], seam[x]))
+        yl = int(max(lower[x], seam[x]))
+        if yl - yu < 2:
+            continue
+        col = roi[yu: yl + 1, x]
+        teeth[yu: yl + 1, x] = (col >= bright).astype(np.uint8)
+    if int(teeth.sum()) >= max(12, int(0.08 * roi.size)):
+        teeth = cv2.morphologyEx(teeth, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 3)))
+        contours, _ = cv2.findContours(teeth * 255, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        for cnt in contours:
+            if abs(cv2.contourArea(cnt)) < 10:
+                continue
+            cnt = cnt + np.array([[[x0, y0]]])
+            cv2.drawContours(ink, [cnt], -1, 1, 1)
     return ink
 
 
