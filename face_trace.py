@@ -199,6 +199,9 @@ def _lid_curves_from_photo(roi, mid, eye_dist):
         yu, yl = int(best[1]), int(best[2])
         if yl - yu < 1:
             continue
+        # Prefer the dark run that actually covers the iris row.
+        if not (yu - 1 <= mid <= yl + 1) and best[0] < 1.2:
+            continue
         upper[x] = yu
         lower[x] = yl
         valid[x] = True
@@ -206,10 +209,11 @@ def _lid_curves_from_photo(roi, mid, eye_dist):
         return None
     upper = _fill_missing(upper, valid)
     lower = _fill_missing(lower, valid)
-    upper = smooth_ys(upper, 10)
-    lower = smooth_ys(lower, 10)
+    upper = smooth_ys(upper, 6)
+    lower = smooth_ys(lower, 6)
     # Keep the opening from swallowing the brow, lashes or under-eye shadow.
-    max_open = max(3, int(0.075 * eye_dist))
+    max_open = max(4, int(0.12 * eye_dist))
+    min_open = max(2, int(0.045 * eye_dist))
     for x in range(w):
         upper[x] = int(np.clip(upper[x], max(0, mid - max_half), mid))
         lower[x] = int(np.clip(lower[x], mid, min(h - 1, mid + max_half)))
@@ -217,6 +221,10 @@ def _lid_curves_from_photo(roi, mid, eye_dist):
             extra = (lower[x] - upper[x]) - max_open
             upper[x] = min(mid, upper[x] + extra // 3)
             lower[x] = max(mid, lower[x] - (extra - extra // 3))
+        if lower[x] - upper[x] < min_open:
+            need = min_open - (lower[x] - upper[x])
+            upper[x] = max(0, upper[x] - need // 2)
+            lower[x] = min(h - 1, lower[x] + (need - need // 2))
         if lower[x] < upper[x] + 1:
             lower[x] = min(h - 1, upper[x] + 1)
     return upper, lower, valid
@@ -270,8 +278,8 @@ def lids_and_iris(gray, face):
         curves = _lid_curves_from_photo(roi, iy - y0, eye_dist)
         if curves is not None:
             upper, lower, valid = curves
-            upper = smooth_ys(upper, 14) + y0
-            lower = smooth_ys(lower, 14) + y0
+            upper = smooth_ys(upper, 7) + y0
+            lower = smooth_ys(lower, 7) + y0
         else:
             fallback = _tight_lid_fallback(blur, gy, ix, iy, ir, eye_dist)
             if fallback is None:
@@ -293,15 +301,22 @@ def lids_and_iris(gray, face):
         if b - a < 6:
             a, b = max(0, cx_local - half), min(len(upper) - 1, cx_local + half)
         span = max(1, b - a)
-        taper = max(3, int(0.16 * span))
+        taper = max(2, int(0.08 * span))
         upper = upper.copy()
         lower = lower.copy()
+        mid_open = max(2, int(np.median(open_h[a:b + 1])))
         for x in range(a, b + 1):
             edge = min(x - a, b - x)
             t = min(1.0, edge / float(taper))
+            # Keep most of the photographed opening. A hard taper turns lids into slits.
+            t = 0.55 + 0.45 * t
             mid_y = 0.5 * (float(upper[x]) + float(lower[x]))
             upper[x] = int(round(mid_y - t * (mid_y - float(upper[x]))))
             lower[x] = int(round(mid_y + t * (float(lower[x]) - mid_y)))
+            if lower[x] - upper[x] < max(2, int(0.55 * mid_open)) and edge >= taper:
+                half = max(1, int(0.28 * mid_open))
+                upper[x] = int(round(mid_y - half))
+                lower[x] = int(round(mid_y + half))
         draw_span(ink, upper, x0, 0, a, b, thick)
         draw_span(ink, lower, x0, 0, a, b, thick)
         iris = iris_from_photo(blur, (ix, iy), eye_dist)
@@ -456,7 +471,9 @@ def brow_curves(gray, face):
         med = float(np.median(roi))
         pts = [(x, int(ys[x])) for x in range(len(ys)) if roi[int(ys[x]), x] <= med - 3]
         if len(pts) < 7:
-            if float(np.mean([roi[int(ys[x]), x] for x in range(len(ys))])) < med - 1.5:
+            ridge_mean = float(np.mean([roi[int(ys[x]), x] for x in range(len(ys))]))
+            # Thick photographed brows can sit well below the window median.
+            if ridge_mean < med - 1.5 or ridge_mean < float(np.percentile(roi, 42)):
                 pts = [(x, int(ys[x])) for x in range(len(ys))]
             else:
                 continue
@@ -533,7 +550,9 @@ def mouth_curves(gray, face):
     lip_guess = float(np.percentile(raw_roi, 30))
     bright = int(max(lip_guess + 28, float(np.percentile(raw_roi, 78))))
     teeth = (raw_roi >= bright).astype(np.uint8)
-    teeth = cv2.morphologyEx(teeth, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (21, 7)))
+    # A photographed smile is often split by a dark tooth gap. Close it sideways.
+    close_w = 21 if eye_dist >= 90 else 13
+    teeth = cv2.morphologyEx(teeth, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (close_w, 5)))
     teeth = cv2.morphologyEx(teeth, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 2)))
     n, cc, stats, _ = cv2.connectedComponentsWithStats(teeth, 8)
     smile = None
@@ -541,16 +560,26 @@ def mouth_curves(gray, face):
         area = int(stats[i, cv2.CC_STAT_AREA])
         bw = int(stats[i, cv2.CC_STAT_WIDTH])
         bh = int(stats[i, cv2.CC_STAT_HEIGHT])
-        cy = int(stats[i, cv2.CC_STAT_TOP] + bh / 2)
-        if bw < 0.26 * raw_roi.shape[1] or bh < 3 or bh > 0.58 * raw_roi.shape[0] or bw < 1.45 * bh:
+        top = int(stats[i, cv2.CC_STAT_TOP])
+        cy = int(top + bh / 2)
+        if bw < 0.22 * raw_roi.shape[1] or bh < 3 or bh > 0.72 * raw_roi.shape[0] or bw < 1.25 * bh:
             continue
-        if abs(cy - mid) > 0.20 * eye_dist:
+        if abs(cy - mid) > 0.18 * eye_dist:
             continue
         blob_vals = raw_roi[cc == i]
         if blob_vals.size == 0 or float(np.median(blob_vals)) < lip_guess + 24:
             continue
-        if smile is None or area > smile[0]:
-            smile = (area, i, bw, bh)
+        # Teeth sit between darker lips. A chin highlight is bright below the mouth.
+        above = raw_roi[max(0, top - 4): max(1, top), :]
+        below = raw_roi[min(raw_roi.shape[0] - 1, top + bh): min(raw_roi.shape[0], top + bh + 5), :]
+        lip_above = float(np.median(above)) if above.size else lip_guess
+        lip_below = float(np.median(below)) if below.size else lip_guess
+        if float(np.median(blob_vals)) < lip_above + 10 and float(np.median(blob_vals)) < lip_below + 8:
+            continue
+        dist = abs(cy - mid)
+        score = area - 18.0 * dist
+        if smile is None or score > smile[0]:
+            smile = (score, i, bw, bh)
     if smile is not None:
         blob = (cc == smile[1]).astype(np.uint8)
         sm = cv2.GaussianBlur(blob.astype(np.float32), (0, 0), 1.8)
@@ -647,18 +676,25 @@ def nose_curves(gray, face):
         roi = blur[y0:y1, x0:x1]
         if roi.size < 8:
             continue
-        dark = (roi <= int(np.percentile(roi, 28))).astype(np.uint8)
+        dark = (roi <= int(np.percentile(roi, 34))).astype(np.uint8)
         n, cc, stats, cents = cv2.connectedComponentsWithStats(dark, 8)
         best = None
         for i in range(1, n):
             area = int(stats[i, cv2.CC_STAT_AREA])
-            if 2 <= area <= 0.55 * roi.size and (best is None or area > best[0]):
+            if 2 <= area <= 0.62 * roi.size and (best is None or area > best[0]):
                 best = (area, i)
         if best is None:
+            # Weak nostrils still sit as the darkest photographed pocket.
+            py_l, px_l = np.unravel_index(int(np.argmin(roi)), roi.shape)
+            px = int(px_l + x0)
+            py = int(py_l + y0)
+            rx = max(2, int(0.028 * eye_dist))
+            ry = max(1, int(0.018 * eye_dist))
+            cv2.ellipse(ink, (px, py), (rx, ry), 0, 0, 360, 1, thick)
             continue
         bw = int(stats[best[1], cv2.CC_STAT_WIDTH])
         bh = int(stats[best[1], cv2.CC_STAT_HEIGHT])
-        if bw > 0.90 * roi.shape[1] or bh > 0.90 * roi.shape[0]:
+        if bw > 0.92 * roi.shape[1] or bh > 0.92 * roi.shape[0]:
             continue
         # A compact photographed nostril, not the raw dark blob outline.
         rx = int(np.clip(round(0.42 * bw), 2, max(2, int(0.045 * eye_dist))))
@@ -667,26 +703,28 @@ def nose_curves(gray, face):
         py = int(round(float(cents[best[1]][1]) + y0))
         cv2.ellipse(ink, (px, py), (rx, ry), 0, 0, 360, 1, thick)
     gy = np.abs(cv2.Sobel(blur, cv2.CV_32F, 0, 1, ksize=3))
-    by0, by1 = max(0, ny - int(0.01 * eye_dist)), min(h, ny + int(0.08 * eye_dist))
-    bx0, bx1 = max(0, nx - int(0.16 * eye_dist)), min(w, nx + int(0.16 * eye_dist))
+    # Nose base sits under the tip, wider than a single dash.
+    by0, by1 = max(0, ny + int(0.01 * eye_dist)), min(h, ny + int(0.10 * eye_dist))
+    bx0, bx1 = max(0, nx - int(0.20 * eye_dist)), min(w, nx + int(0.20 * eye_dist))
     band = gy[by0:by1, bx0:bx1]
     thick = 2 if eye_dist >= 70 else 1
-    if band.size >= 16 and float(np.median(band.max(axis=0))) >= 8.0:
-        ys = smooth_ys(viterbi_ridge(-band.astype(np.float32), 2.8, 2), 6)
+    if band.size >= 16 and float(np.median(band.max(axis=0))) >= 4.5:
+        ys = smooth_ys(viterbi_ridge(-band.astype(np.float32), 2.4, 2), 5)
         pts = np.stack([np.arange(len(ys)) + bx0, ys + by0], 1).astype(np.int32)
         cv2.polylines(ink, [pts], False, 1, thick, lineType=cv2.LINE_AA)
     # Nose bridge from the photographed shadow between the eyes, when it is visible.
-    if eye_dist >= 90:
+    if eye_dist >= 70:
         le, re = face["lms"][0], face["lms"][1]
         eye_y = int(min(float(le[1]), float(re[1])))
-        br0, br1 = max(0, eye_y + int(0.04 * eye_dist)), max(2, ny - int(0.02 * eye_dist))
+        br0, br1 = max(0, eye_y + int(0.06 * eye_dist)), max(2, ny - int(0.01 * eye_dist))
         bx = int(np.clip(nx, 2, w - 3))
         if br1 - br0 >= 8:
-            col = blur[br0:br1, max(0, bx - 2): min(w, bx + 3)]
+            col = blur[br0:br1, max(0, bx - 3): min(w, bx + 4)]
             if col.size:
                 ridge = np.argmin(col, axis=1)
-                xs = ridge + max(0, bx - 2)
-                if float(np.median(blur[br0:br1, bx])) <= float(np.median(blur[max(0, eye_y): min(h, ny), max(0, nx - int(0.18 * eye_dist)): min(w, nx + int(0.18 * eye_dist))])) - 4:
+                xs = ridge + max(0, bx - 3)
+                neigh = blur[max(0, eye_y): min(h, ny), max(0, nx - int(0.18 * eye_dist)): min(w, nx + int(0.18 * eye_dist))]
+                if neigh.size and float(np.median(blur[br0:br1, bx])) <= float(np.median(neigh)) - 3:
                     pts = np.stack([xs, np.arange(br0, br1)], 1).astype(np.int32)
                     pts[:, 0] = smooth_ys(pts[:, 0], 4)
                     cv2.polylines(ink, [pts], False, 1, 1, lineType=cv2.LINE_AA)

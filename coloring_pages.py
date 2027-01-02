@@ -981,11 +981,32 @@ def hair_mask(bgr, gray, faces, person=None):
             (max(6, int(0.40 * fw)), max(6, int(0.58 * eye_dist))),
             0, 0, 360, 1, -1,
         )
+        # Brown close-up hair sits near skin luminance. Keep it when chroma
+        # leaves the cheek sample and the pixel is still darker than the forehead.
+        ycrcb = cv2.cvtColor(bgr, cv2.COLOR_BGR2YCrCb)
+        cheek = ycrcb[max(0, y0 + int(0.38 * fh)): min(h, y0 + int(0.58 * fh)),
+                      max(0, x0 + int(0.28 * fw)): min(w, x1 - int(0.28 * fw))]
+        if cheek.size:
+            cheek_med = np.median(cheek.reshape(-1, 3), axis=0)
+            chroma = (
+                np.abs(ycrcb[:, :, 1].astype(np.int16) - int(cheek_med[1]))
+                + np.abs(ycrcb[:, :, 2].astype(np.int16) - int(cheek_med[2]))
+            )
+        else:
+            chroma = np.zeros((h, w), np.int16)
+        # Brown hair stays outside the face. Forehead skin is close in chroma
+        # and must not flood the brow band.
+        brown_hair = (
+            (chroma >= 16)
+            & (blur <= ref - 4.0)
+            & (blur <= grow_thr + 10.0)
+            & (inner == 0)
+        )
         allow = (
             (zone > 0)
-            & (blur <= grow_thr)
+            & ((blur <= grow_thr) | brown_hair)
             & (~cloth)
-            & ((skin == 0) | (blur <= ref - 36.0))
+            & ((skin == 0) | (blur <= ref - 36.0) | brown_hair)
             & ~((inner > 0) & (blur > ref - 22.0))
         )
         # Brows and lashes are dark, but they are not the hair mass.
@@ -993,12 +1014,12 @@ def hair_mask(bgr, gray, faces, person=None):
         brow_band[max(0, eye_y - int(0.16 * eye_dist)): min(h, eye_y + int(0.16 * eye_dist)),
                   max(0, x0 + int(0.08 * fw)): min(w, x1 - int(0.08 * fw))] = 1
         allow[brow_band > 0] = False
-        seed = allow & (blur <= seed_thr)
+        seed = allow & ((blur <= seed_thr) | (brown_hair & (blur <= ref - 2.0)))
         crown = np.zeros((h, w), np.uint8)
         crown[0: min(h, eye_y - int(0.02 * eye_dist)), max(0, x0 - int(0.40 * fw)): min(w, x1 + int(0.40 * fw))] = 1
         seed = seed & (crown > 0)
         if int(seed.sum()) < 12:
-            seed = allow & (crown > 0) & (blur <= grow_thr - 6.0)
+            seed = allow & (crown > 0) & ((blur <= grow_thr - 6.0) | brown_hair)
         grown = seed.astype(np.uint8)
         kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
         for _ in range(18):
@@ -1050,7 +1071,29 @@ def hair_mask(bgr, gray, faces, person=None):
         chin_cut = max(mouth_y - int(0.04 * eye_dist), eye_y + int(0.70 * eye_dist))
         inside = (np.arange(w)[None, :] >= x0 + int(0.10 * fw)) & (np.arange(w)[None, :] <= x1 - int(0.10 * fw))
         grown[(np.arange(h)[:, None] > chin_cut) & inside] = 0
-        grown[(inner > 0) & (skin > 0) & (blur > ref - 30.0)] = 0
+        grown[(inner > 0) & (skin > 0) & (blur > ref - 18.0)] = 0
+        grown[(inner > 0) & (blur > ref - 8.0)] = 0
+        # Highlighted crowns leave a gap between the two hair masses. Fill each
+        # crown row between existing hair, and stop above the forehead.
+        y_limit = max(1, eye_y - int(0.22 * eye_dist))
+        for y in range(0, min(h, y_limit)):
+            xs = np.where(grown[y] > 0)[0]
+            if xs.size < 8:
+                continue
+            left, right = int(xs.min()), int(xs.max())
+            if right - left < 12:
+                continue
+            if int(grown[y, left: min(w, left + 6)].sum()) < 2:
+                continue
+            if int(grown[y, max(0, right - 5): right + 1].sum()) < 2:
+                continue
+            gap = grown[y, left: right + 1] == 0
+            row = blur[y, left: right + 1]
+            chroma_row = chroma[y, left: right + 1]
+            fillable = gap & ((row <= ref + 10.0) | (chroma_row >= 10)) & (row <= ref + 22.0)
+            if person is not None:
+                fillable = fillable & (person[y, left: right + 1] > 0)
+            grown[y, left: right + 1][fillable] = 1
         n, cc, stats, _ = cv2.connectedComponentsWithStats(grown, 8)
         kept = np.zeros_like(grown)
         head = np.zeros((h, w), np.uint8)
@@ -1146,26 +1189,26 @@ def beard_ink(gray, faces):
         zone_ys, zone_xs = np.where(zone > 0)
         zw = int(zone_xs.max() - zone_xs.min() + 1) if zone_xs.size else 1
         zh = int(zone_ys.max() - zone_ys.min() + 1) if zone_ys.size else 1
-        contours, _ = cv2.findContours(dark * 255, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
-        for cnt in contours:
-            area = abs(cv2.contourArea(cnt))
+        # One cleaned beard mass, not every chin-shadow blob.
+        n_b, cc_b, stats_b, _ = cv2.connectedComponentsWithStats(dark, 8)
+        best_b = None
+        for i in range(1, n_b):
+            area = int(stats_b[i, cv2.CC_STAT_AREA])
             if area < max(40, int(0.012 * fw * fh)):
                 continue
-            x, y, bw, bh = cv2.boundingRect(cnt)
-            fill = area / float(max(1, bw * bh))
-            peri = cv2.arcLength(cnt, True)
-            approx = cv2.approxPolyDP(cnt, 0.04 * peri, True)
-            # A filled search window is a box, even when the chin is a real beard.
-            if (bw > 0.86 * zw and bh > 0.78 * zh) and fill > 0.78:
-                continue
-            if 4 <= len(approx) <= 6 and fill > 0.82 and bw > 0.70 * zw:
-                continue
-            if chin_delta < 28 and bw > 0.80 * zw and bh > 0.64 * zh:
-                continue
-            # Keep the photographed beard on the jaw, not a neck shadow blob.
-            if y > my + int(0.22 * fh) and bh < 0.18 * fh:
-                continue
-            draw_smooth_outline(ink, (cv2.drawContours(np.zeros_like(dark), [cnt], -1, 1, -1)), max(40, int(0.012 * fw * fh)), 2)
+            if best_b is None or area > best_b[0]:
+                best_b = (area, i)
+        if best_b is not None:
+            beard = (cc_b == best_b[1]).astype(np.uint8)
+            x, y, bw, bh = cv2.boundingRect(beard)
+            fill = float(best_b[0]) / float(max(1, bw * bh))
+            boxed = (bw > 0.86 * zw and bh > 0.78 * zh) and fill > 0.78
+            if not boxed and not (chin_delta < 28 and bw > 0.80 * zw and bh > 0.64 * zh):
+                if not (y > my + int(0.22 * fh) and bh < 0.18 * fh):
+                    beard = cv2.morphologyEx(beard, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15)))
+                    sm_b = cv2.GaussianBlur(beard.astype(np.float32), (0, 0), 2.8)
+                    beard = (sm_b >= 0.42).astype(np.uint8)
+                    draw_smooth_outline(ink, beard, max(40, int(0.012 * fw * fh)), 2)
         mx0 = max(0, mx - int(0.28 * fw))
         mx1 = min(w, mx + int(0.28 * fw))
         my0 = max(0, my - int(0.12 * fh))
@@ -1236,15 +1279,20 @@ def clothing_ink(bgr, person, faces):
     else:
         textured = False
     # Neckline and collar: clothing that meets photographed skin.
+    # Close the skin mask first so light plaid squares are not traced as holes.
     skin = skin_mask(bgr, faces)
     cloth = ((person > 0) & (face == 0)).astype(np.uint8)
-    neck = cv2.morphologyEx(((person > 0) & (skin == 0) & (face == 0)).astype(np.uint8), cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8))
-    neck[cv2.dilate(skin, np.ones((15, 15), np.uint8)) == 0] = 0
+    skin_closed = cv2.morphologyEx(skin, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (25, 25)))
+    skin_closed = cv2.morphologyEx(skin_closed, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
+    neck_skin = ((person > 0) & (skin_closed > 0)).astype(np.uint8)
+    neck = cv2.morphologyEx(neck_skin, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8))
+    neck[cv2.dilate(cloth, np.ones((11, 11), np.uint8)) == 0] = 0
     if faces:
         chin = max(int(f["box"][3]) for f in faces)
-        neck[: max(0, chin - int(0.06 * h))] = 0
-        neck[min(h, chin + int(0.22 * h)) :] = 0
-    neck = remove_small(neck, 50, 32)
+        neck[: max(0, chin - int(0.04 * h))] = 0
+        neck[min(h, chin + int(0.20 * h)) :] = 0
+    neck = remove_small(neck, 40, 28)
+    neck = keep_long(neck, max(24, int(0.05 * w)))
     # Large high-contrast graphics such as a printed heart or race bib.
     # Use the photograph, not the flattened cloth, so a white print survives.
     raw_contrast = cv2.absdiff(raw_gray, cv2.medianBlur(raw_gray, 31))
@@ -1255,11 +1303,21 @@ def clothing_ink(bgr, person, faces):
     g_ink = np.zeros((h, w), np.uint8)
     n, cc, stats, _ = cv2.connectedComponentsWithStats(graphics, 8)
     blobs = []
+    cloth_area = max(1, int(cloth.sum()))
     for i in range(1, n):
         area = int(stats[i, cv2.CC_STAT_AREA])
         bw = int(stats[i, cv2.CC_STAT_WIDTH])
         bh = int(stats[i, cv2.CC_STAT_HEIGHT])
-        if area < max(160, int(0.006 * h * w)) or area > 0.22 * h * w:
+        if area < max(160, int(0.006 * h * w)) or area > 0.16 * h * w:
+            continue
+        fill = area / float(max(1, bw * bh))
+        # A plaid shirt lights up as one sprawling contrast field. A heart or
+        # race bib is a compact print that does not cover the whole torso.
+        if fill < 0.34:
+            continue
+        if bw > 0.62 * w or bh > 0.48 * h:
+            continue
+        if area > 0.42 * cloth_area:
             continue
         # Plaid squares are compact and similar. A heart or bib is larger.
         if textured and area < max(900, int(0.016 * h * w)) and max(bw, bh) < 0.22 * max(h, w):
@@ -1272,14 +1330,51 @@ def clothing_ink(bgr, person, faces):
         regions[:] = 0
         blobs = []
     elif textured:
-        # Keep one unique print, such as a heart or race bib. Drop leftover weave.
-        if blobs and (len(blobs) == 1 or blobs[0][0] >= 2.3 * blobs[1][0]) and blobs[0][0] >= max(1100, int(0.018 * h * w)):
-            blobs = blobs[:1]
+        # Keep unique prints, such as a pair of hearts or one race bib.
+        if blobs and blobs[0][0] >= max(1100, int(0.018 * h * w)):
+            if len(blobs) == 1 or blobs[0][0] >= 2.3 * blobs[1][0]:
+                blobs = blobs[:1]
+            elif len(blobs) >= 2 and blobs[1][0] >= 0.45 * blobs[0][0] and (
+                len(blobs) == 2 or blobs[1][0] >= 2.0 * blobs[2][0]
+            ):
+                blobs = blobs[:2]
+            else:
+                blobs = []
         else:
             blobs = []
-    keep_n = 1 if textured else 3
+    keep_n = 2 if textured else 3
     for _area, i in blobs[:keep_n]:
         draw_smooth_outline(g_ink, (cc == i).astype(np.uint8), 40, 2)
+    # White prints on a darker shirt, such as hearts or a race bib, survive
+    # even when contrast blobs merge into the weave.
+    if textured and int(g_ink.sum()) < 40:
+        shirt_vals = raw_gray[cloth > 0]
+        if shirt_vals.size:
+            shirt_med = float(np.median(shirt_vals))
+            bright = ((raw_gray >= min(245, shirt_med + 42)) & (cloth > 0)).astype(np.uint8)
+            bright = cv2.morphologyEx(bright, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11)))
+            bright = cv2.morphologyEx(bright, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
+            bn, bcc, bstats, _ = cv2.connectedComponentsWithStats(bright, 8)
+            prints = []
+            for i in range(1, bn):
+                area = int(bstats[i, cv2.CC_STAT_AREA])
+                bw = int(bstats[i, cv2.CC_STAT_WIDTH])
+                bh = int(bstats[i, cv2.CC_STAT_HEIGHT])
+                if area < max(700, int(0.010 * h * w)) or area > 0.16 * h * w:
+                    continue
+                if bw > 0.62 * w or bh > 0.42 * h:
+                    continue
+                fill = area / float(max(1, bw * bh))
+                if fill < 0.38:
+                    continue
+                prints.append((area, i))
+            prints.sort(reverse=True)
+            if prints and (len(prints) == 1 or prints[0][0] < 2.4 * prints[min(1, len(prints) - 1)][0] or prints[0][0] >= 1.6 * prints[1][0]):
+                keep_prints = prints[:2] if len(prints) >= 2 and prints[1][0] >= 0.40 * prints[0][0] else prints[:1]
+                if len(prints) >= 3 and prints[2][0] >= 0.40 * prints[0][0]:
+                    keep_prints = []
+                for _area, i in keep_prints:
+                    draw_smooth_outline(g_ink, (bcc == i).astype(np.uint8), 40, 2)
     ink = np.maximum(regions, neck)
     ink = np.maximum(ink, g_ink)
     if ink.any():
@@ -1684,6 +1779,15 @@ def silhouette_ink(person):
     ink[-1, :] = np.maximum(ink[-1, :], mask[-1, :])
     ink[:, 0] = np.maximum(ink[:, 0], mask[:, 0])
     ink[:, -1] = np.maximum(ink[:, -1], mask[:, -1])
+    # Close-up heads sit on the frame. A 1px border disappears in print resize.
+    if float(mask[0, :].mean()) > 0.20:
+        ink[0:2, :] = np.maximum(ink[0:2, :], mask[0:1, :])
+    if float(mask[-1, :].mean()) > 0.20:
+        ink[-2:, :] = np.maximum(ink[-2:, :], mask[-1:, :])
+    if float(mask[:, 0].mean()) > 0.20:
+        ink[:, 0:2] = np.maximum(ink[:, 0:2], mask[:, 0:1])
+    if float(mask[:, -1].mean()) > 0.20:
+        ink[:, -2:] = np.maximum(ink[:, -2:], mask[:, -1:])
     return ink
 
 
