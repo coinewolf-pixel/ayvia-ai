@@ -174,22 +174,37 @@ def _iris_blob(roi, lx, ly, eye_dist):
     if roi.size < 10:
         return None
     yy, xx = np.ogrid[: roi.shape[0], : roi.shape[1]]
-    near = (xx - lx) ** 2 + (yy - ly) ** 2 <= (0.12 * eye_dist) ** 2
+    near = (xx - lx) ** 2 + (yy - ly) ** 2 <= (0.13 * eye_dist) ** 2
     if not np.any(near):
         return None
     masked = roi.astype(np.int16).copy()
     masked[~near] = 255
     seed_y, seed_x = np.unravel_index(int(np.argmin(masked)), masked.shape)
     seed_val = int(roi[seed_y, seed_x])
+    # Keep growth inside a disk so dark lashes do not swallow the iris.
+    disk = (xx - seed_x) ** 2 + (yy - seed_y) ** 2 <= (0.105 * eye_dist) ** 2
     limit_w = max(4, int(0.20 * eye_dist))
-    limit_h = max(3, int(0.18 * eye_dist))
+    limit_h = max(3, int(0.16 * eye_dist))
     blob = None
-    for extra in (10, 16, 22, 28):
-        dark = (roi <= min(250, seed_val + extra)).astype(np.uint8)
+    open_k = np.ones((2, 2), np.uint8)
+    for extra in (8, 14, 20, 26, 34):
+        dark = ((roi <= min(250, seed_val + extra)) & disk).astype(np.uint8)
+        dark = cv2.morphologyEx(dark, cv2.MORPH_OPEN, open_k)
         n, cc, stats, _ = cv2.connectedComponentsWithStats(dark, 8)
-        label = int(cc[seed_y, seed_x])
+        label = int(cc[min(seed_y, cc.shape[0] - 1), min(seed_x, cc.shape[1] - 1)])
         if label <= 0:
-            continue
+            # Opening can lift the seed off the blob. Take the nearest dark component.
+            best = None
+            for i in range(1, n):
+                ys, xs = np.where(cc == i)
+                if ys.size == 0:
+                    continue
+                dist = float(np.min((xs - seed_x) ** 2 + (ys - seed_y) ** 2))
+                if best is None or dist < best[0]:
+                    best = (dist, i)
+            if best is None:
+                continue
+            label = best[1]
         ww = int(stats[label, cv2.CC_STAT_WIDTH])
         hh = int(stats[label, cv2.CC_STAT_HEIGHT])
         area = int(stats[label, cv2.CC_STAT_AREA])
@@ -200,8 +215,12 @@ def _iris_blob(roi, lx, ly, eye_dist):
                 break
             continue
         blob = (cc == label).astype(np.uint8)
-        if ww >= 0.07 * eye_dist and hh >= 0.045 * eye_dist:
+        if ww >= 0.06 * eye_dist and hh >= 0.04 * eye_dist:
             break
+    if blob is None:
+        dark = ((roi <= min(250, seed_val + 22)) & disk).astype(np.uint8)
+        if int(dark.sum()) >= 4:
+            blob = dark
     return blob
 
 
@@ -347,19 +366,23 @@ def mouth_curves(gray, face):
         cv2.polylines(ink, [poly(seam)], False, 1, 1, lineType=cv2.LINE_8)
     # A photographed smile shows a bright teeth band between the lips.
     teeth = np.zeros(roi.shape, np.uint8)
-    bright = int(np.percentile(roi, 78))
+    lip_med = float(np.median(lip_vals)) if lip_vals.size else float(np.median(roi))
+    bright = int(max(lip_med + 16, np.percentile(roi, 68)))
     for x in range(roi.shape[1]):
-        yu = int(min(upper[x], seam[x]))
-        yl = int(max(lower[x], seam[x]))
+        yu = int(min(upper[x], seam[x], lower[x]))
+        yl = int(max(upper[x], seam[x], lower[x]))
         if yl - yu < 2:
             continue
         col = roi[yu: yl + 1, x]
         teeth[yu: yl + 1, x] = (col >= bright).astype(np.uint8)
-    if int(teeth.sum()) >= max(12, int(0.08 * roi.size)):
-        teeth = cv2.morphologyEx(teeth, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 3)))
+    if int(teeth.sum()) >= max(10, int(0.04 * roi.size)):
+        teeth = cv2.morphologyEx(teeth, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 3)))
+        teeth = cv2.morphologyEx(teeth, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 2)))
         contours, _ = cv2.findContours(teeth * 255, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
         for cnt in contours:
-            if abs(cv2.contourArea(cnt)) < 10:
+            area = abs(cv2.contourArea(cnt))
+            _x, _y, bw, bh = cv2.boundingRect(cnt)
+            if area < 10 or bw < 0.22 * roi.shape[1] or bh > 0.55 * roi.shape[0]:
                 continue
             cnt = cnt + np.array([[[x0, y0]]])
             cv2.drawContours(ink, [cnt], -1, 1, 1)
@@ -418,6 +441,33 @@ def nose_curves(gray, face):
     return ink
 
 
+def jaw_curve(gray, face):
+    """Follow the photographed chin shadow under the mouth."""
+    h, w = gray.shape
+    ink = np.zeros((h, w), np.uint8)
+    x0, y0, x1, y1 = face["box"]
+    fw, fh = max(1, x1 - x0), max(1, y1 - y0)
+    lm, rm = face["lms"][3], face["lms"][4]
+    my = int((float(lm[1]) + float(rm[1])) / 2)
+    jy0 = min(h - 3, my + int(0.05 * fh))
+    jy1 = min(h, y1 + int(0.08 * fh))
+    jx0 = max(0, x0 + int(0.10 * fw))
+    jx1 = min(w, x1 - int(0.10 * fw))
+    if jy1 - jy0 < 6 or jx1 - jx0 < 12:
+        return ink
+    blur = cv2.GaussianBlur(gray, (0, 0), 1.2)
+    roi = blur[jy0:jy1, jx0:jx1]
+    gy = cv2.Sobel(roi, cv2.CV_32F, 0, 1, ksize=3)
+    cost = -np.abs(gy) + 0.03 * roi.astype(np.float32)
+    ys = smooth_ys(viterbi_ridge(cost, 2.4, 2), 6)
+    edge = np.array([abs(float(gy[int(ys[x]), x])) for x in range(len(ys))])
+    if float(np.median(edge)) < 6.0:
+        return ink
+    pts = np.stack([np.arange(len(ys)) + jx0, ys + jy0], 1).astype(np.int32)
+    cv2.polylines(ink, [pts], False, 1, 1, lineType=cv2.LINE_8)
+    return ink
+
+
 def _scale_faces(faces, scale):
     scaled = []
     for face in faces:
@@ -437,6 +487,7 @@ def _face_ink_native(bgr, faces):
         ink = np.maximum(ink, brow_curves(gray, face))
         ink = np.maximum(ink, mouth_curves(gray, face))
         ink = np.maximum(ink, nose_curves(gray, face))
+        ink = np.maximum(ink, jaw_curve(gray, face))
     return ink
 
 
