@@ -1,0 +1,50 @@
+# AYVIA local SearXNG. Bound to localhost only.
+# JSON is required by websearch.py. Limiter stays off: the instance is not public.
+use_default_settings: true
+
+general:
+  debug: false
+  instance_name: "AYVIA SearXNG"
+  enable_metrics: false
+  contact_url: "https://newai.ayvia.am"
+
+search:
+  safe_search: 0
+  autocomplete: ""
+  default_lang: "ru-RU"
+  formats:
+    - html
+    - json
+
+server:
+  secret_key: "ayvia-searxng-change-me"
+  limiter: false
+  public_instance: false
+  image_proxy: false
+  bind_address: "127.0.0.1"
+  port: 8888
+  method: "GET"
+
+outgoing:
+  request_timeout: 4.0
+  max_request_timeout: 6.0
+  pool_connections: 20
+  pool_maxsize: 10
+
+engines:
+  - name: duckduckgo
+    disabled: false
+  - name: bing
+    disabled: false
+  - name: brave
+    disabled: false
+  - name: wikipedia
+    disabled: false
+  - name: startpage
+    disabled: false
+  - name: qwant
+    disabled: false
+  - name: yandex
+    disabled: false
+  - name: github
+    disabled: false

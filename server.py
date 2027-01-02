@@ -634,9 +634,12 @@ def read_endpoint(body: ReadIn):
 @app.post("/browse")
 def browse_endpoint(body: ReadIn):
     try:
-        return fetch_page_sync(body.url, wait_js=body.wait_js)
+        data = fetch_page_sync(body.url, wait_js=body.wait_js)
     except Exception as e:
         raise HTTPException(502, f"ошибка браузера: {e}")
+    if data.get("blocked"):
+        raise HTTPException(502, "страница закрыта защитой от ботов")
+    return data
 
 @app.get("/github/repos")
 def github_repos_endpoint(key: str = "", token: str | None = None):

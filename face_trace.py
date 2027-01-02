@@ -7,11 +7,21 @@ stamps are added.
 """
 from __future__ import annotations
 
-import cv2
-import numpy as np
+CV2_MISSING_RU = "для раскрасок установите opencv-python-headless"
+
+
+def _cv2_np():
+    """Load OpenCV/numpy only inside photo-ops that need them."""
+    try:
+        import cv2
+        import numpy as np
+    except ImportError as exc:
+        raise RuntimeError(CV2_MISSING_RU) from exc
+    return cv2, np
 
 
 def guided_filter(guide, src, radius, eps):
+    cv2, np = _cv2_np()
     r = max(1, int(radius))
     k = (2 * r + 1, 2 * r + 1)
     mean_i = cv2.boxFilter(guide, cv2.CV_32F, k)
@@ -26,6 +36,7 @@ def guided_filter(guide, src, radius, eps):
 
 
 def face_gray(bgr, dark=False):
+    cv2, np = _cv2_np()
     x = cv2.bilateralFilter(bgr, 9, 32, 32)
     try:
         x = cv2.edgePreservingFilter(x, flags=1, sigma_s=24, sigma_r=0.18)
@@ -39,6 +50,7 @@ def face_gray(bgr, dark=False):
 
 
 def is_dark_face(gray, faces):
+    cv2, np = _cv2_np()
     h, w = gray.shape
     for face in faces:
         x0, y0, x1, y1 = face["box"]
@@ -50,6 +62,7 @@ def is_dark_face(gray, faces):
 
 def viterbi_ridge(cost, smooth=1.8, max_step=2):
     """Follow a horizontal ridge. cost is HxW, lower is better."""
+    cv2, np = _cv2_np()
     h, w = cost.shape
     inf = 1e9
     dp = np.full((h, w), inf, np.float32)
@@ -72,6 +85,7 @@ def viterbi_ridge(cost, smooth=1.8, max_step=2):
 
 
 def smooth_ys(ys, k=5):
+    cv2, np = _cv2_np()
     src = ys.astype(np.float32)
     out = src.copy()
     span = max(1, int(k))
@@ -85,6 +99,7 @@ def smooth_ys(ys, k=5):
 
 def fit_poly_ys(ys, deg=3):
     """Replace a traced ridge with a smooth photographed curve."""
+    cv2, np = _cv2_np()
     src = np.asarray(ys, np.float32)
     if src.size < 6:
         return np.round(src).astype(np.int32)
@@ -98,6 +113,7 @@ def fit_poly_ys(ys, deg=3):
 
 
 def draw_span(ink, ys, x0, y0, a, b, thickness=2):
+    cv2, np = _cv2_np()
     if b - a < 4:
         return
     pts = np.stack([np.arange(a, b + 1) + x0, ys[a:b + 1] + y0], 1).astype(np.int32)
@@ -106,6 +122,7 @@ def draw_span(ink, ys, x0, y0, a, b, thickness=2):
 
 def iris_center(blur, eye, eye_dist):
     """Darkest photographed iris near the YuNet eye landmark."""
+    cv2, np = _cv2_np()
     h, w = blur.shape
     cx, cy = int(round(float(eye[0]))), int(round(float(eye[1])))
     r = max(6, int(0.16 * eye_dist))
@@ -132,6 +149,7 @@ def iris_center(blur, eye, eye_dist):
 
 
 def longest_run(flags):
+    cv2, np = _cv2_np()
     idx = np.where(flags)[0]
     if idx.size == 0:
         return None
@@ -151,6 +169,7 @@ def longest_run(flags):
 
 
 def eye_span(roi, upper, lower):
+    cv2, np = _cv2_np()
     good = []
     med = float(np.median(roi))
     for x in range(roi.shape[1]):
@@ -169,6 +188,7 @@ def eye_span(roi, upper, lower):
 
 
 def _fill_missing(ys, valid):
+    cv2, np = _cv2_np()
     xs = np.where(valid)[0]
     if xs.size == 0:
         return ys
@@ -188,6 +208,7 @@ def _lid_curves_from_photo(roi, mid, eye_dist, ir=None):
     lid meets the lighter eyelid, so open eyes stay open and a squint stays
     a squint.
     """
+    cv2, np = _cv2_np()
     h, w = roi.shape
     if ir is None:
         ir = max(3, int(0.055 * eye_dist))
@@ -247,6 +268,7 @@ def _lid_curves_from_photo(roi, mid, eye_dist, ir=None):
 
 def _tight_lid_fallback(blur, gy, ix, iy, ir, eye_dist):
     """Follow lids in a short band around the iris when the dark opening is weak."""
+    cv2, np = _cv2_np()
     h, w = blur.shape
     rw = max(10, int(0.26 * eye_dist))
     x0, x1 = max(0, ix - rw), min(w, ix + rw)
@@ -274,6 +296,7 @@ def _tight_lid_fallback(blur, gy, ix, iy, ir, eye_dist):
 
 def lids_and_iris(gray, face):
     """Trace photographed lids around the iris. Search bands stay on the eye."""
+    cv2, np = _cv2_np()
     h, w = gray.shape
     ink = np.zeros((h, w), np.uint8)
     le, re = face["lms"][0], face["lms"][1]
@@ -360,6 +383,7 @@ def lids_and_iris(gray, face):
 
 def _iris_blob(roi, lx, ly, eye_dist):
     """Grow the photographed iris from the darkest pixel near the eye landmark."""
+    cv2, np = _cv2_np()
     if roi.size < 10:
         return None
     yy, xx = np.ogrid[: roi.shape[0], : roi.shape[1]]
@@ -414,6 +438,7 @@ def _iris_blob(roi, lx, ly, eye_dist):
 
 
 def iris_from_photo(blur, eye, eye_dist):
+    cv2, np = _cv2_np()
     h, w = blur.shape
     ink = np.zeros((h, w), np.uint8)
     cx, cy = int(round(float(eye[0]))), int(round(float(eye[1])))
@@ -474,6 +499,7 @@ def iris_from_photo(blur, eye, eye_dist):
 
 
 def brow_curves(gray, face):
+    cv2, np = _cv2_np()
     h, w = gray.shape
     ink = np.zeros((h, w), np.uint8)
     le, re = face["lms"][0], face["lms"][1]
@@ -541,6 +567,7 @@ def brow_curves(gray, face):
 
 
 def mouth_curves(gray, face):
+    cv2, np = _cv2_np()
     h, w = gray.shape
     ink = np.zeros((h, w), np.uint8)
     lm, rm = face["lms"][3], face["lms"][4]
@@ -573,6 +600,7 @@ def mouth_curves(gray, face):
     thick = 2 if eye_dist >= 70 else 1
 
     def poly(ys):
+        cv2, np = _cv2_np()
         return np.stack([np.arange(len(ys)) + x0, ys + y0], 1).astype(np.int32)
 
     # A photographed smile is a wide bright teeth band, not a thin lip seam.
@@ -701,6 +729,7 @@ def mouth_curves(gray, face):
 
 
 def nose_curves(gray, face):
+    cv2, np = _cv2_np()
     h, w = gray.shape
     ink = np.zeros((h, w), np.uint8)
     le, re = face["lms"][0], face["lms"][1]
@@ -774,6 +803,7 @@ def nose_curves(gray, face):
 
 def jaw_curve(gray, face):
     """Follow the photographed chin shadow under the mouth."""
+    cv2, np = _cv2_np()
     h, w = gray.shape
     ink = np.zeros((h, w), np.uint8)
     x0, y0, x1, y1 = face["box"]
@@ -800,6 +830,7 @@ def jaw_curve(gray, face):
 
 
 def _scale_faces(faces, scale):
+    cv2, np = _cv2_np()
     scaled = []
     for face in faces:
         item = dict(face)
@@ -810,6 +841,7 @@ def _scale_faces(faces, scale):
 
 
 def _face_ink_native(bgr, faces):
+    cv2, np = _cv2_np()
     raw = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
     gray = face_gray(bgr, dark=is_dark_face(raw, faces))
     ink = np.zeros(gray.shape, np.uint8)
@@ -824,6 +856,7 @@ def _face_ink_native(bgr, faces):
 
 
 def face_ink(bgr, faces):
+    cv2, np = _cv2_np()
     if not faces:
         return np.zeros(bgr.shape[:2], np.uint8)
     dists = [float(np.linalg.norm(face["lms"][1] - face["lms"][0])) for face in faces]

@@ -5,21 +5,45 @@ Ayvia WebSearch — поиск в интернете без платных кл�
 ВАЖНО: answer_web возвращает СЛОВАРЬ {"answer": str, "sources": list} — этого ждут
 server.py (/search, /assistant) и виджет. НЕ менять контракт на строку!
 
-Источники: DuckDuckGo (html + lite) с запасом на Википедию. Топ-результат
-параллельно открывается в живом браузере (скриншот в «Экране ИИ»).
+Основной источник: локальный SearXNG (SEARXNG_URL, по умолчанию http://127.0.0.1:8888).
+Если SearXNG недоступен — параллельный запас: DuckDuckGo HTML, Bing HTML, Brave HTML.
+Страницы Google /search не открываются.
 """
 import html as _html
 import os
 import re
+import threading
+import time
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import httpx
 
 from ai_backend import chat
+from page_guard import is_challenge_page
 from reader import clean_html
 
 UA = {"User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                      "(KHTML, like Gecko) Chrome/120.0 Safari/537.36")}
+
+_CACHE_TTL = 50.0
+_COOLDOWN_SEC = 180.0
+_SOURCE_TIMEOUT = 5.0
+_SEARX_TIMEOUT = 5.0
+
+_cache: dict[tuple[str, int], tuple[float, list[dict]]] = {}
+_blocked_until: dict[str, float] = {}
+_lock = threading.Lock()
+
+
+def searxng_url() -> str:
+    return (os.getenv("SEARXNG_URL") or "http://127.0.0.1:8888").rstrip("/")
+
+
+def reset_for_tests() -> None:
+    with _lock:
+        _cache.clear()
+        _blocked_until.clear()
 
 
 def _unwrap(url: str) -> str:
@@ -31,219 +55,370 @@ def _unwrap(url: str) -> str:
     return url
 
 
-def _ddg_html(q: str) -> list[dict]:
-    r = httpx.post("https://html.duckduckgo.com/html/", data={"q": q},
-                   headers=UA, timeout=25, follow_redirects=True)
-    out = []
-    for m in re.finditer(r'result__a[^>]*href="([^"]+)"[^>]*>(.*?)</a>.*?'
-                         r'(?:result__snippet[^>]*>(.*?)</a>)?', r.text, re.S):
-        url = _unwrap(_html.unescape(m.group(1)))
-        title = clean_html(m.group(2) or "")
-        snip = clean_html(m.group(3) or "")
-        if title and url.startswith("http"):
-            out.append({"title": title, "url": url, "snippet": snip})
+def _source_blocked(name: str) -> bool:
+    with _lock:
+        until = float(_blocked_until.get(name) or 0)
+    return until > time.time()
+
+
+def mark_source_blocked(name: str, seconds: float | None = None) -> None:
+    with _lock:
+        _blocked_until[name] = time.time() + float(seconds if seconds is not None else _COOLDOWN_SEC)
+
+
+def _cache_get(query: str, k: int) -> list[dict] | None:
+    key = (query, k)
+    with _lock:
+        hit = _cache.get(key)
+        if not hit:
+            return None
+        ts, rows = hit
+        if time.time() - ts > _CACHE_TTL:
+            _cache.pop(key, None)
+            return None
+        return [dict(r) for r in rows]
+
+
+def _cache_put(query: str, k: int, rows: list[dict]) -> None:
+    with _lock:
+        _cache[(query, k)] = (time.time(), [dict(r) for r in rows])
+
+
+def _clean_hit(title: str, url: str, snippet: str = "") -> dict | None:
+    title = clean_html(title or "")
+    url = (url or "").strip()
+    snippet = clean_html(snippet or "")
+    if not title or not url.startswith("http"):
+        return None
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        return None
+    low = url.lower()
+    if any(b in low for b in ("google.com/search", "google.com/sorry", "webcache.googleusercontent")):
+        return None
+    return {"title": title, "url": url, "snippet": snippet}
+
+
+def _dedupe(rows: list[dict], k: int) -> list[dict]:
+    out: list[dict] = []
+    seen: set[str] = set()
+    for row in rows:
+        url = str(row.get("url") or "")
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        out.append(row)
+        if len(out) >= k:
+            break
     return out
 
 
-def _ddg_lite(q: str) -> list[dict]:
-    r = httpx.post("https://lite.duckduckgo.com/lite/", data={"q": q},
-                   headers=UA, timeout=25, follow_redirects=True)
-    out = []
-    for m in re.finditer(r'<a[^>]*class="result-link"[^>]*href="([^"]+)"[^>]*>(.*?)</a>', r.text, re.S):
-        url = _unwrap(_html.unescape(m.group(1)))
-        title = clean_html(m.group(2))
-        if title and url.startswith("http"):
-            out.append({"title": title, "url": url, "snippet": ""})
+def _parse_searxng(payload: dict, k: int) -> list[dict]:
+    out: list[dict] = []
+    for item in payload.get("results") or []:
+        if not isinstance(item, dict):
+            continue
+        hit = _clean_hit(item.get("title") or "", item.get("url") or "", item.get("content") or item.get("snippet") or "")
+        if hit:
+            out.append(hit)
+        if len(out) >= k:
+            break
     return out
 
 
-def _wikipedia(q: str) -> list[dict]:
-    r = httpx.get("https://ru.wikipedia.org/w/api.php", headers=UA, timeout=20,
-                  params={"action": "opensearch", "search": q, "limit": 5, "format": "json"})
-    d = r.json()
-    return [{"title": t, "url": u, "snippet": de} for t, de, u in zip(d[1], d[2], d[3])]
-
-
-def _brave(q: str) -> list[dict]:
-    """Brave Search API — надёжный поиск с сервера (нужен бесплатный ключ в BRAVE_KEY)."""
-    key = os.getenv("BRAVE_KEY", "").strip()
-    if not key:
+def _searxng(q: str, k: int = 6) -> list[dict]:
+    if _source_blocked("searxng"):
         return []
-    r = httpx.get("https://api.search.brave.com/res/v1/web/search",
-                  params={"q": q, "count": 6},
-                  headers={"X-Subscription-Token": key, "Accept": "application/json"},
-                  timeout=20)
-    r.raise_for_status()
-    out = []
-    for item in (r.json().get("web", {}) or {}).get("results", [])[:6]:
-        url = item.get("url", "")
-        title = item.get("title", "")
-        if url.startswith("http") and title:
-            out.append({"title": title, "url": url, "snippet": item.get("description", "")})
-    return out
-
-
-def _bing_httpx(q: str) -> list[dict]:
-    r = httpx.get("https://www.bing.com/search", params={"q": q, "setlang": "ru"},
-                  headers=UA, timeout=20, follow_redirects=True)
-    out = []
-    for m in re.finditer(r'<li class="b_algo".*?<h2>\s*<a [^>]*href="([^"]+)"[^>]*>(.*?)</a>',
-                         r.text, re.S):
-        url = m.group(1)
-        title = _html.unescape(re.sub(r"<[^>]+>", "", m.group(2))).strip()
-        if url.startswith("http") and title:
-            out.append({"title": title, "url": url, "snippet": ""})
-    return out
-
-
-def _bing_browser(q: str) -> list[dict]:
-    from browser import fetch_page_sync
-    data = fetch_page_sync("https://www.bing.com/search?q=" + urllib.parse.quote(q), wait_js=True)
-    out: list[dict] = []
-    seen = set()
-    for link in data.get("links", []):
-        href = link.get("href", "")
-        text = (link.get("text") or "").strip()
-        if not href.startswith("http"):
-            continue
-        if any(b in href for b in ("bing.com", "microsoft.com", "msn.com", "go.microsoft")):
-            continue
-        if href in seen or len(text) < 5:
-            continue
-        seen.add(href)
-        out.append({"title": text, "url": href, "snippet": ""})
-        if len(out) >= 6:
-            break
-    return out
-
-
-def _google_browser(q: str) -> list[dict]:
-    from browser import fetch_page_sync
-    data = fetch_page_sync("https://www.google.com/search?hl=ru&q=" + urllib.parse.quote(q), wait_js=True)
-    out: list[dict] = []
-    seen = set()
-    skip = ("google.com", "google.", "gstatic.", "accounts.google", "policies.google",
-            "support.google", "/search?", "youtube.com/redirect")
-    for link in data.get("links", []):
-        href = link.get("href", "")
-        text = (link.get("text") or "").strip()
-        if not href.startswith("http") or any(s in href for s in skip):
-            continue
-        if href in seen or len(text) < 5:
-            continue
-        seen.add(href)
-        out.append({"title": text, "url": href, "snippet": ""})
-        if len(out) >= 6:
-            break
-    return out
-
-
-def _browser_search(q: str) -> list[dict]:
-    """Запасной поиск через настоящий браузер (Playwright): DuckDuckGo часто
-    не отдаёт результаты на простой HTTP-запрос, а страницу выдачи браузер
-    открывает нормально. Это обычный просмотр выдачи, без обхода защиты."""
+    url = searxng_url() + "/search"
     try:
-        from browser import fetch_page_sync
-        u = "https://html.duckduckgo.com/html/?q=" + urllib.parse.quote(q)
-        data = fetch_page_sync(u, wait_js=True)
-        out: list[dict] = []
-        seen = set()
-        for link in data.get("links", []):
-            href = _unwrap(link.get("href", ""))
-            text = (link.get("text") or "").strip()
-            if not href.startswith("http") or "duckduckgo.com" in href:
-                continue
-            if href in seen or len(text) < 3:
-                continue
-            seen.add(href)
-            out.append({"title": text, "url": href, "snippet": ""})
-            if len(out) >= 6:
-                break
-        return out
+        r = httpx.get(
+            url,
+            params={"q": q, "format": "json", "language": "ru-RU"},
+            headers={**UA, "Accept": "application/json"},
+            timeout=_SEARX_TIMEOUT,
+            follow_redirects=True,
+        )
+        if r.status_code >= 400:
+            return []
+        if is_challenge_page(r.text or "", url=str(r.url), title=""):
+            mark_source_blocked("searxng")
+            return []
+        data = r.json() if r.content else {}
+        if not isinstance(data, dict):
+            return []
+        return _parse_searxng(data, k)
     except Exception:
         return []
 
 
-def _ddg_api(q: str) -> list[dict]:
-    r = httpx.get(
-        "https://api.duckduckgo.com/",
-        params={"q": q, "format": "json", "no_html": 1, "skip_disambig": 1},
+def _ddg_html(q: str) -> list[dict]:
+    if _source_blocked("duckduckgo"):
+        return []
+    r = httpx.post(
+        "https://html.duckduckgo.com/html/",
+        data={"q": q},
         headers=UA,
-        timeout=8,
+        timeout=_SOURCE_TIMEOUT,
         follow_redirects=True,
     )
-    r.raise_for_status()
-    data = r.json() if r.content else {}
-    out: list[dict] = []
-    abstract = (data.get("AbstractText") or "").strip()
-    abs_url = (data.get("AbstractURL") or "").strip()
-    heading = (data.get("Heading") or q).strip()
-    if abstract and abs_url.startswith("http"):
-        out.append({"title": heading or q, "url": abs_url, "snippet": abstract})
-    for item in data.get("RelatedTopics") or []:
-        if not isinstance(item, dict):
+    html = r.text or ""
+    if is_challenge_page(html, url=str(r.url), title=""):
+        mark_source_blocked("duckduckgo")
+        return []
+    out = []
+    for m in re.finditer(r'result__a[^>]*href="([^"]+)"[^>]*>(.*?)</a>.*?'
+                         r'(?:result__snippet[^>]*>(.*?)</a>)?', html, re.S):
+        hit = _clean_hit(_html.unescape(m.group(2) or ""), _unwrap(_html.unescape(m.group(1))), m.group(3) or "")
+        if hit:
+            out.append(hit)
+    return out
+
+
+def _ddg_lite(q: str) -> list[dict]:
+    if _source_blocked("duckduckgo-lite"):
+        return []
+    r = httpx.post(
+        "https://lite.duckduckgo.com/lite/",
+        data={"q": q},
+        headers=UA,
+        timeout=_SOURCE_TIMEOUT,
+        follow_redirects=True,
+    )
+    html = r.text or ""
+    if is_challenge_page(html, url=str(r.url), title=""):
+        mark_source_blocked("duckduckgo-lite")
+        return []
+    out = []
+    for m in re.finditer(r'<a[^>]*class="result-link"[^>]*href="([^"]+)"[^>]*>(.*?)</a>', html, re.S):
+        hit = _clean_hit(m.group(2) or "", _unwrap(_html.unescape(m.group(1))))
+        if hit:
+            out.append(hit)
+    return out
+
+
+def _bing_httpx(q: str) -> list[dict]:
+    if _source_blocked("bing"):
+        return []
+    r = httpx.get(
+        "https://www.bing.com/search",
+        params={"q": q, "setlang": "ru"},
+        headers=UA,
+        timeout=_SOURCE_TIMEOUT,
+        follow_redirects=True,
+    )
+    html = r.text or ""
+    if is_challenge_page(html, url=str(r.url), title=""):
+        mark_source_blocked("bing")
+        return []
+    out = []
+    for m in re.finditer(r'<li class="b_algo".*?<h2>\s*<a [^>]*href="([^"]+)"[^>]*>(.*?)</a>', html, re.S):
+        hit = _clean_hit(m.group(2) or "", m.group(1) or "")
+        if hit:
+            out.append(hit)
+    return out
+
+
+def _brave_html(q: str) -> list[dict]:
+    if _source_blocked("brave"):
+        return []
+    r = httpx.get(
+        "https://search.brave.com/search",
+        params={"q": q, "source": "web"},
+        headers=UA,
+        timeout=_SOURCE_TIMEOUT,
+        follow_redirects=True,
+    )
+    html = r.text or ""
+    if is_challenge_page(html, url=str(r.url), title=""):
+        mark_source_blocked("brave")
+        return []
+    out = []
+    for m in re.finditer(
+        r'<a[^>]+href="(https?://[^"]+)"[^>]*>\s*(?:<[^>]+>)*\s*([^<]{4,180})',
+        html,
+        re.I,
+    ):
+        url = m.group(1)
+        if any(b in url for b in ("brave.com", "search.brave", "cdn.search.brave")):
             continue
-        url = str(item.get("FirstURL") or "")
-        text = str(item.get("Text") or "").strip()
-        if url.startswith("http") and text:
-            out.append({"title": text[:90], "url": url, "snippet": text})
-        if len(out) >= 6:
+        hit = _clean_hit(m.group(2) or "", url)
+        if hit:
+            out.append(hit)
+        if len(out) >= 8:
             break
     return out
 
 
-def _call_with_timeout(fn, query: str, timeout: float) -> list[dict]:
-    import concurrent.futures
+def _brave_api(q: str) -> list[dict]:
+    """Brave Search API — used only when BRAVE_KEY is set."""
+    key = os.getenv("BRAVE_KEY", "").strip()
+    if not key or _source_blocked("brave-api"):
+        return []
+    r = httpx.get(
+        "https://api.search.brave.com/res/v1/web/search",
+        params={"q": q, "count": 6},
+        headers={"X-Subscription-Token": key, "Accept": "application/json"},
+        timeout=_SOURCE_TIMEOUT,
+    )
+    r.raise_for_status()
+    out = []
+    for item in (r.json().get("web", {}) or {}).get("results", [])[:6]:
+        hit = _clean_hit(item.get("title") or "", item.get("url") or "", item.get("description") or "")
+        if hit:
+            out.append(hit)
+    return out
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        fut = pool.submit(fn, query)
+
+def _run_source(name: str, fn, query: str) -> tuple[str, list[dict]]:
+    try:
+        rows = fn(query) or []
+        return name, rows
+    except Exception:
+        return name, []
+
+
+def _fallback_parallel(q: str, k: int, timeout: float = 5.5) -> list[dict]:
+    sources = (
+        ("duckduckgo", _ddg_html),
+        ("duckduckgo-lite", _ddg_lite),
+        ("bing", _bing_httpx),
+        ("brave", _brave_html),
+        ("brave-api", _brave_api),
+    )
+    active = [(name, fn) for name, fn in sources if not _source_blocked(name)]
+    if not active:
+        return []
+    merged: list[dict] = []
+    deadline = time.time() + timeout
+    pool = ThreadPoolExecutor(max_workers=len(active))
+    try:
+        futs = {pool.submit(_run_source, name, fn, q): name for name, fn in active}
         try:
-            return fut.result(timeout=timeout) or []
-        except Exception:
-            return []
+            for fut in as_completed(futs, timeout=timeout):
+                remaining = deadline - time.time()
+                if remaining <= 0:
+                    break
+                try:
+                    _name, rows = fut.result(timeout=max(0.05, remaining))
+                except Exception:
+                    continue
+                if rows:
+                    merged.extend(rows)
+                    good = _dedupe(merged, k)
+                    if good:
+                        return good
+        except TimeoutError:
+            pass
+        return _dedupe(merged, k)
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
 
 def search(query: str, k: int = 6) -> list[dict]:
     q = (query or "").strip()
     if not q:
         return []
-    # Сначала быстрые HTTP-источники с жёстким бюджетом, без зависания Playwright.
-    for fn, budget in (
-        (_brave, 8.0),
-        (_ddg_api, 8.0),
-        (_wikipedia, 8.0),
-        (_ddg_lite, 10.0),
-        (_ddg_html, 10.0),
-        (_bing_httpx, 10.0),
-    ):
-        res = _call_with_timeout(fn, q, budget)
-        if res:
-            return res[:k]
-    if (os.getenv("AYVIA_BROWSER_STUB") or "").strip() in {"1", "true", "yes"}:
-        return []
-    if (os.getenv("AYVIA_SEARCH_BROWSER") or "0").strip() not in {"1", "true", "yes"}:
-        return []
-    for fn in (_google_browser, _bing_browser, _browser_search):
-        res = _call_with_timeout(fn, q, 12.0)
-        if res:
-            return res[:k]
+    cached = _cache_get(q, k)
+    if cached is not None:
+        return cached
+    res = _searxng(q, k)
+    if res:
+        out = res[:k]
+        _cache_put(q, k, out)
+        return out
+    res = _fallback_parallel(q, k)
+    if res:
+        _cache_put(q, k, res)
+        return res[:k]
     return []
 
 
+def _probe_searxng() -> bool:
+    try:
+        r = httpx.get(
+            searxng_url() + "/search",
+            params={"q": "ayvia", "format": "json"},
+            headers={**UA, "Accept": "application/json"},
+            timeout=2.5,
+            follow_redirects=True,
+        )
+        if r.status_code >= 400:
+            return False
+        data = r.json() if r.content else {}
+        return isinstance(data, dict) and "results" in data
+    except Exception:
+        return False
+
+
+def _probe_fallback() -> str:
+    probes = (
+        ("duckduckgo", _ddg_html),
+        ("bing", _bing_httpx),
+        ("brave", _brave_html),
+    )
+    pool = ThreadPoolExecutor(max_workers=len(probes))
+    try:
+        futs = {pool.submit(_run_source, name, fn, "news"): name for name, fn in probes}
+        try:
+            for fut in as_completed(futs, timeout=4.0):
+                try:
+                    name, rows = fut.result(timeout=0.2)
+                except Exception:
+                    continue
+                if rows:
+                    return name
+        except TimeoutError:
+            pass
+        return ""
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
 def search_available() -> dict:
+    searx_ok = False
     try:
-        res = _call_with_timeout(_wikipedia, "Ayvia", 3.0)
-        if res:
-            return {"ok": True, "engine": "wikipedia"}
+        searx_ok = _probe_searxng()
     except Exception as e:
-        return {"ok": False, "error": str(e)[:120]}
+        searx_ok = False
+        searx_err = str(e)[:120]
+    else:
+        searx_err = ""
+    if searx_ok:
+        return {"ok": True, "engine": "searxng", "searxng": True, "url": searxng_url()}
+    fallback = ""
     try:
-        res = _call_with_timeout(_ddg_api, "news", 3.0)
-        if res:
-            return {"ok": True, "engine": "duckduckgo"}
+        fallback = _probe_fallback()
     except Exception as e:
-        return {"ok": False, "error": str(e)[:120]}
-    return {"ok": False, "error": "поисковые источники не ответили"}
+        return {
+            "ok": False,
+            "error": str(e)[:120] or "поисковые источники не ответили",
+            "searxng": False,
+        }
+    if fallback:
+        return {
+            "ok": True,
+            "engine": "fallback",
+            "fallback": fallback,
+            "searxng": False,
+            "url": searxng_url(),
+        }
+    err = "поисковые источники не ответили"
+    if searx_err:
+        err = searx_err
+    return {"ok": False, "error": err, "searxng": False, "url": searxng_url()}
+
+
+def _page_text(url: str) -> str:
+    page = httpx.get(url, headers=UA, timeout=6, follow_redirects=True)
+    html = page.text or ""
+    title = ""
+    m = re.search(r"<title[^>]*>(.*?)</title>", html, re.I | re.S)
+    if m:
+        title = clean_html(m.group(1))
+    if is_challenge_page(html, url=str(page.url), title=title):
+        mark_source_blocked(urllib.parse.urlparse(str(page.url)).hostname or "page")
+        return ""
+    return clean_html(html)[:3500]
 
 
 def answer_web(query: str, user_id: str | None = None) -> dict:
@@ -256,8 +431,7 @@ def answer_web(query: str, user_id: str | None = None) -> dict:
     pages = []
     for item in res[:2]:
         try:
-            page = httpx.get(item["url"], headers=UA, timeout=8, follow_redirects=True)
-            txt = clean_html(page.text or "")[:3500]
+            txt = _page_text(item["url"])
             if txt:
                 pages.append(f"--- ИСТОЧНИК: {item['url']} ---\n{txt}")
         except Exception:

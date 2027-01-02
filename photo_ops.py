@@ -8,9 +8,20 @@ import re
 from pathlib import Path
 from typing import Any
 
-import cv2
-import numpy as np
 from PIL import Image, ImageDraw, ImageFont
+
+CV2_MISSING_RU = "для раскрасок установите opencv-python-headless"
+
+
+def _cv2_np():
+    """Load OpenCV/numpy only inside photo-ops that need them."""
+    try:
+        import cv2
+        import numpy as np
+    except ImportError as exc:
+        raise RuntimeError(CV2_MISSING_RU) from exc
+    return cv2, np
+
 
 ROOT = Path(__file__).resolve().parent
 FONT_DIR = ROOT / "assets" / "fonts"
@@ -72,6 +83,7 @@ _QUOTED = re.compile(r"[«\"“„'](.+?)[»\"”']", re.S)
 
 
 def _as_bgr(image_input: Any) -> np.ndarray:
+    cv2, np = _cv2_np()
     if isinstance(image_input, np.ndarray):
         arr = image_input
         if arr.ndim == 2:
@@ -104,6 +116,7 @@ def _as_bgr(image_input: Any) -> np.ndarray:
 
 
 def _encode_png(bgr: np.ndarray) -> dict:
+    cv2, np = _cv2_np()
     ok, buf = cv2.imencode(".png", bgr)
     if not ok:
         raise RuntimeError("png encode failed")
@@ -117,6 +130,7 @@ def _encode_png(bgr: np.ndarray) -> dict:
 
 
 def _resize_max(bgr: np.ndarray, side: int) -> np.ndarray:
+    cv2, np = _cv2_np()
     h, w = bgr.shape[:2]
     scale = side / float(max(h, w))
     if abs(scale - 1.0) < 0.02:
@@ -130,6 +144,7 @@ def _resize_max(bgr: np.ndarray, side: int) -> np.ndarray:
 
 
 def _flatten(bgr: np.ndarray, strength: int) -> np.ndarray:
+    cv2, np = _cv2_np()
     x = bgr
     try:
         x = cv2.edgePreservingFilter(
@@ -146,6 +161,7 @@ def _flatten(bgr: np.ndarray, strength: int) -> np.ndarray:
 
 
 def _yunet(bgr: np.ndarray, score: float = 0.45) -> list:
+    cv2, np = _cv2_np()
     h, w = bgr.shape[:2]
     if not YUNET_PATH.is_file():
         return []
@@ -156,6 +172,7 @@ def _yunet(bgr: np.ndarray, score: float = 0.45) -> list:
 
 
 def _valid_face(face: np.ndarray, w: int, h: int) -> bool:
+    cv2, np = _cv2_np()
     score = float(face[14])
     x, y, fw, fh = [float(v) for v in face[:4]]
     if fw < 36 or fh < 36:
@@ -189,6 +206,7 @@ def _valid_face(face: np.ndarray, w: int, h: int) -> bool:
 
 
 def detect_faces(bgr: np.ndarray) -> list[dict]:
+    cv2, np = _cv2_np()
     h, w = bgr.shape[:2]
     found: list[np.ndarray] = []
     scales = [1.0]
@@ -240,6 +258,7 @@ def detect_faces(bgr: np.ndarray) -> list[dict]:
 
 
 def _remove_small(ink: np.ndarray, min_area: int, min_span: int = 0, keep_compact: bool = False) -> np.ndarray:
+    cv2, np = _cv2_np()
     n, cc, stats, _ = cv2.connectedComponentsWithStats(ink.astype(np.uint8), 8)
     out = np.zeros_like(ink, np.uint8)
     for i in range(1, n):
@@ -258,12 +277,14 @@ def _remove_small(ink: np.ndarray, min_area: int, min_span: int = 0, keep_compac
 
 
 def _edge_density(bgr: np.ndarray) -> float:
+    cv2, np = _cv2_np()
     gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
     edges = cv2.Canny(cv2.GaussianBlur(gray, (0, 0), 1.1), 50, 140)
     return float((edges > 0).mean())
 
 
 def _border_std(bgr: np.ndarray) -> float:
+    cv2, np = _cv2_np()
     h, w = bgr.shape[:2]
     band = max(6, min(h, w) // 22)
     pix = np.concatenate(
@@ -279,6 +300,7 @@ def _border_std(bgr: np.ndarray) -> float:
 
 
 def _fill_holes(mask: np.ndarray) -> np.ndarray:
+    cv2, np = _cv2_np()
     h, w = mask.shape
     inv = (1 - (mask > 0).astype(np.uint8))
     n, cc, stats, _ = cv2.connectedComponentsWithStats(inv, 8)
@@ -291,6 +313,7 @@ def _fill_holes(mask: np.ndarray) -> np.ndarray:
 
 
 def _largest_component(mask: np.ndarray) -> np.ndarray | None:
+    cv2, np = _cv2_np()
     n, cc, stats, _ = cv2.connectedComponentsWithStats((mask > 0).astype(np.uint8), 8)
     if n <= 1:
         return None
@@ -298,6 +321,7 @@ def _largest_component(mask: np.ndarray) -> np.ndarray | None:
 
 
 def _smooth_mask(mask: np.ndarray, sigma: float = 3.2) -> np.ndarray:
+    cv2, np = _cv2_np()
     blur = cv2.GaussianBlur((mask > 0).astype(np.float32), (0, 0), sigma)
     out = (blur >= 0.48).astype(np.uint8)
     k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
@@ -308,6 +332,7 @@ def _smooth_mask(mask: np.ndarray, sigma: float = 3.2) -> np.ndarray:
 
 
 def _mask_score(mask: np.ndarray | None) -> float:
+    cv2, np = _cv2_np()
     if mask is None:
         return 0.0
     h, w = mask.shape
@@ -342,6 +367,7 @@ def _mask_score(mask: np.ndarray | None) -> float:
 
 
 def _chroma_mask(bgr: np.ndarray) -> np.ndarray | None:
+    cv2, np = _cv2_np()
     h, w = bgr.shape[:2]
     lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB).astype(np.float32)
     band = max(6, min(h, w) // 22)
@@ -371,6 +397,7 @@ def _chroma_mask(bgr: np.ndarray) -> np.ndarray | None:
 
 
 def _sat_mask(bgr: np.ndarray) -> np.ndarray | None:
+    cv2, np = _cv2_np()
     hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
     sat, val = hsv[:, :, 1], hsv[:, :, 2]
     h, w = sat.shape
@@ -391,6 +418,7 @@ def _sat_mask(bgr: np.ndarray) -> np.ndarray | None:
 
 
 def _grabcut_mask(bgr: np.ndarray, faces: list[dict] | None = None) -> np.ndarray | None:
+    cv2, np = _cv2_np()
     h, w = bgr.shape[:2]
     scale = min(1.0, 440 / float(max(h, w)))
     small = bgr if scale == 1.0 else cv2.resize(
@@ -445,6 +473,7 @@ def _grabcut_mask(bgr: np.ndarray, faces: list[dict] | None = None) -> np.ndarra
 
 
 def _crowded_scene(bgr: np.ndarray) -> bool:
+    cv2, np = _cv2_np()
     dens = _edge_density(bgr)
     if dens >= 0.088:
         return True
@@ -458,6 +487,7 @@ def _crowded_scene(bgr: np.ndarray) -> bool:
 
 
 def _pick_subject(bgr: np.ndarray, faces: list[dict]) -> np.ndarray | None:
+    cv2, np = _cv2_np()
     if _crowded_scene(bgr):
         return None
     cands = [
@@ -491,6 +521,7 @@ def _pick_subject(bgr: np.ndarray, faces: list[dict]) -> np.ndarray | None:
 
 
 def _quantize_labels(bgr: np.ndarray, k: int, mask: np.ndarray | None = None) -> np.ndarray:
+    cv2, np = _cv2_np()
     lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
     if mask is None:
         sample = lab.reshape(-1, 3).astype(np.float32)
@@ -509,6 +540,7 @@ def _quantize_labels(bgr: np.ndarray, k: int, mask: np.ndarray | None = None) ->
 
 
 def _merge_small_labels(labels: np.ndarray, min_area: int) -> np.ndarray:
+    cv2, np = _cv2_np()
     out = labels.copy()
     valid = out >= 0
     for _ in range(6):
@@ -536,6 +568,7 @@ def _merge_small_labels(labels: np.ndarray, min_area: int) -> np.ndarray:
 
 
 def _smooth_labels(labels: np.ndarray, ksize: int = 11) -> np.ndarray:
+    cv2, np = _cv2_np()
     labs = [int(v) for v in np.unique(labels) if v >= 0]
     if not labs:
         return labels
@@ -552,6 +585,7 @@ def _smooth_labels(labels: np.ndarray, ksize: int = 11) -> np.ndarray:
 
 
 def _region_ink(labels: np.ndarray) -> np.ndarray:
+    cv2, np = _cv2_np()
     ink = np.zeros(labels.shape, np.uint8)
     a, b = labels[:, 1:], labels[:, :-1]
     ink[:, 1:] |= ((a != b) & (a >= 0) & (b >= 0)).astype(np.uint8)
@@ -561,6 +595,7 @@ def _region_ink(labels: np.ndarray) -> np.ndarray:
 
 
 def _contour_ink(mask: np.ndarray, min_area: int = 40, smooth: float = 0.0016) -> np.ndarray:
+    cv2, np = _cv2_np()
     ink = np.zeros(mask.shape, np.uint8)
     contours, _ = cv2.findContours((mask > 0).astype(np.uint8) * 255, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
     for cnt in contours:
@@ -573,6 +608,7 @@ def _contour_ink(mask: np.ndarray, min_area: int = 40, smooth: float = 0.0016) -
 
 
 def _structural_ink(gray: np.ndarray, mask: np.ndarray | None, lo: int, hi: int) -> np.ndarray:
+    cv2, np = _cv2_np()
     edges = cv2.Canny(cv2.GaussianBlur(gray, (0, 0), 1.15), lo, hi, L2gradient=True)
     ink = (edges > 0).astype(np.uint8)
     if mask is not None:
@@ -581,6 +617,7 @@ def _structural_ink(gray: np.ndarray, mask: np.ndarray | None, lo: int, hi: int)
 
 
 def _face_interior_mask(shape: tuple[int, int], faces: list[dict]) -> np.ndarray:
+    cv2, np = _cv2_np()
     h, w = shape
     mask = np.zeros((h, w), np.uint8)
     for face in faces:
@@ -592,6 +629,7 @@ def _face_interior_mask(shape: tuple[int, int], faces: list[dict]) -> np.ndarray
 
 
 def _draw_face_features(ink: np.ndarray, bgr: np.ndarray, face: dict, detail: str) -> None:
+    cv2, np = _cv2_np()
     x0, y0, x1, y1 = face["box"]
     fw, fh = max(1, x1 - x0), max(1, y1 - y0)
     le, re, nose, lm, rm = face["lms"]
@@ -630,6 +668,7 @@ def _draw_face_features(ink: np.ndarray, bgr: np.ndarray, face: dict, detail: st
 
 
 def _hair_and_beard(bgr: np.ndarray, faces: list[dict], detail: str) -> np.ndarray:
+    cv2, np = _cv2_np()
     gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
     blur = cv2.GaussianBlur(gray, (0, 0), 1.4)
     h, w = gray.shape
@@ -676,6 +715,7 @@ def _hair_and_beard(bgr: np.ndarray, faces: list[dict], detail: str) -> np.ndarr
 
 
 def _animal_features(bgr: np.ndarray, mask: np.ndarray, detail: str) -> np.ndarray:
+    cv2, np = _cv2_np()
     gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
     hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
     ink = np.zeros(gray.shape, np.uint8)
@@ -777,6 +817,7 @@ def _animal_features(bgr: np.ndarray, mask: np.ndarray, detail: str) -> np.ndarr
 
 
 def _object_interiors(bgr: np.ndarray, mask: np.ndarray, detail: str) -> np.ndarray:
+    cv2, np = _cv2_np()
     gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
     hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
     ink = np.zeros(gray.shape, np.uint8)
@@ -808,6 +849,7 @@ def _object_interiors(bgr: np.ndarray, mask: np.ndarray, detail: str) -> np.ndar
 
 
 def _looks_like_animal(bgr: np.ndarray, mask: np.ndarray) -> bool:
+    cv2, np = _cv2_np()
     hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
     sat = hsv[:, :, 1][mask > 0]
     # Bright fruit/objects are not animals even if a dark cavity looks round.
@@ -818,6 +860,7 @@ def _looks_like_animal(bgr: np.ndarray, mask: np.ndarray) -> bool:
 
 
 def _polish(ink: np.ndarray, line_w: int, close_k: int) -> np.ndarray:
+    cv2, np = _cv2_np()
     k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (max(2, close_k), max(2, close_k)))
     ink = cv2.morphologyEx(ink, cv2.MORPH_CLOSE, k)
     h, w = ink.shape
@@ -829,6 +872,7 @@ def _polish(ink: np.ndarray, line_w: int, close_k: int) -> np.ndarray:
 
 
 def _to_print(ink_big: np.ndarray, src_shape: tuple[int, ...], print_side: int = PRINT_SIDE) -> np.ndarray:
+    cv2, np = _cv2_np()
     h0, w0 = src_shape[:2]
     scale = print_side / float(max(h0, w0))
     tw, th = max(1, int(round(w0 * scale))), max(1, int(round(h0 * scale)))
@@ -842,6 +886,7 @@ def photo_to_coloring(
     detail: str = "normal",
     line_weight: int | None = None,
 ) -> dict:
+    cv2, np = _cv2_np()
     detail = (detail or "normal").strip().lower()
     if detail not in DETAIL_PRESETS:
         detail = "normal"
@@ -945,6 +990,7 @@ def photo_to_coloring(
 
 
 def _is_coloring_page(bgr: np.ndarray) -> bool:
+    cv2, np = _cv2_np()
     gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
     white = float((gray >= 245).mean())
     black = float((gray <= 20).mean())
@@ -1038,6 +1084,7 @@ def write_text_on_image(
     font_size: int | None = None,
     style: str | None = None,
 ) -> dict:
+    cv2, np = _cv2_np()
     text = (text or "").strip()
     if not text:
         raise ValueError("нужен текст для надписи")
@@ -1108,6 +1155,7 @@ def write_text_on_image(
 
 
 def _face_protect_mask(bgr: np.ndarray, faces: list[dict]) -> np.ndarray:
+    cv2, np = _cv2_np()
     h, w = bgr.shape[:2]
     mask = np.zeros((h, w), np.float32)
     for face in faces:
@@ -1140,6 +1188,7 @@ def add_object_to_photo(
     photo_model_id: str | None = None,
     edited_bgr: np.ndarray | None = None,
 ) -> dict:
+    cv2, np = _cv2_np()
     src = _as_bgr(image_input)
     faces = detect_faces(src)
     if edited_bgr is None:
@@ -1302,6 +1351,7 @@ def apply_photo_op(
     if isinstance(image_input, str):
         image_url = image_input
     else:
+        cv2, np = _cv2_np()
         bgr = _as_bgr(image_input)
         ok, buf = cv2.imencode(".png", bgr)
         image_url = "data:image/png;base64," + base64.b64encode(buf.tobytes()).decode("ascii")

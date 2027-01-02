@@ -17,6 +17,8 @@ def clean_html(raw_html: str) -> str:
 
 def fetch_text(url: str, wait_js: bool = True) -> str:
     data = fetch_page_sync(url, wait_js=wait_js)
+    if data.get("blocked"):
+        return ""
     return f"Заголовок: {data['title']}\nURL: {data['url']}\n\n{data['text']}"
 
 

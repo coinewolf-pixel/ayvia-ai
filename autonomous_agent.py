@@ -75,15 +75,28 @@ def _run_loop(user_id: str, goal: str, max_steps: int, continue_run: bool = Fals
     try:
         if not continue_run:
             try:
-                from live_browser import _resolve_target
-                start_url = _resolve_target(goal)[0]
+                from live_browser import resolve_browse_urls
+                start_urls, _extra = resolve_browse_urls(goal)
             except Exception:
-                start_url = "https://www.google.com"
+                start_urls = []
+            start_url = start_urls[0] if start_urls else ""
+            if not start_url:
+                with _lock:
+                    _state(user_id)["final_answer"] = "Не удалось найти страницу для открытия"
+                raise RuntimeError("browser open failed")
             r = mb.do_for_user(user_id, "open", url=start_url)
             if not r.get("ok"):
-                with _lock:
-                    _state(user_id)["final_answer"] = "Не удалось открыть браузер: " + str(r.get("error", ""))
-                raise RuntimeError("browser open failed")
+                opened = False
+                for alt in start_urls[1:]:
+                    r = mb.do_for_user(user_id, "open", url=alt)
+                    if r.get("ok"):
+                        opened = True
+                        start_url = alt
+                        break
+                if not opened:
+                    with _lock:
+                        _state(user_id)["final_answer"] = "Не удалось открыть браузер: " + str(r.get("error", ""))
+                    raise RuntimeError("browser open failed")
 
         for step in range(1, max_steps + 1):
             with _lock:
@@ -97,6 +110,29 @@ def _run_loop(user_id: str, goal: str, max_steps: int, continue_run: bool = Fals
             page_text = scan.get("text", "") or ""
             els = scan.get("elements", []) or []
             url_now = scan.get("url", "") or ""
+            try:
+                from page_guard import is_challenge_page
+                if is_challenge_page(page_text, url=url_now, title=""):
+                    nxt = ""
+                    try:
+                        from live_browser import resolve_browse_urls
+                        alts, _ = resolve_browse_urls(goal)
+                        for cand in alts:
+                            if cand and cand != url_now:
+                                nxt = cand
+                                break
+                    except Exception:
+                        nxt = ""
+                    if nxt:
+                        mb.do_for_user(user_id, "open", url=nxt)
+                        with _lock:
+                            _state(user_id)["logs"].append("Источник закрыт защитой, открываю следующий результат")
+                        continue
+                    with _lock:
+                        _state(user_id)["final_answer"] = "Страница закрыта защитой от ботов, другой источник не найден."
+                    break
+            except Exception:
+                pass
             el_text = "\n".join(f"[{e['id']}] {e.get('tag','')}: {e.get('text','')}" for e in els) or "(нет элементов)"
             if url_now and (not visited or visited[-1] != url_now):
                 visited.append(url_now)
@@ -110,7 +146,9 @@ def _run_loop(user_id: str, goal: str, max_steps: int, continue_run: bool = Fals
                 "Правила действий: type — ТОЛЬКО в текстовые поля (input/textarea), не в кнопки. "
                 "Чтобы искать — напечатай запрос в поле поиска и поставь enter=true. "
                 "Если ты ещё не на нужном сайте из цели — сначала сделай goto на его адрес.\n"
-                "Если для цели нужен вход, регистрация, оплата, капча или другое действие человека — "
+                "Не открывай google.com/search и другие страницы поисковиков. "
+                "Если страница — капча или проверка браузера, не решай её: сделай goto на следующий найденный сайт.\n"
+                "Если для цели нужен вход, регистрация, оплата или другое действие человека — "
                 "НЕ пытайся это сделать сам: верни action=done и в answer объясни пользователю по-русски, "
                 "что именно нужно сделать (пользователь может сам кликнуть прямо по экрану).\n"
                 "Ответь СТРОГО JSON:\n"
