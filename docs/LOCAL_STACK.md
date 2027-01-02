@@ -6,6 +6,7 @@
 - **Голос TTS** — Piper (offline) → запас gTTS только если Piper нет
 - **Картинки** — только локальный `ayvia-sd-node` на `:7860` (`POST /generate`, `POST /edit`). Память CPU-ноды: [SD_NODE_MEMORY.md](SD_NODE_MEMORY.md)
 - **Браузер** — Playwright на сервере
+- **Поиск** — локальный SearXNG на `:8888` (`SEARXNG_URL`). Установка: [SEARXNG.md](SEARXNG.md). Google `/search` не используется.
 - **Аккаунты** — регистрация `/auth/register`, вход `/auth/login`, дальше `Authorization: Bearer <token>`
 - **Мультиботы, чаты, задачи, именные фото-модели** — SQLite `data/ayvia_core.db`, всё скоупится по `user_id`
 

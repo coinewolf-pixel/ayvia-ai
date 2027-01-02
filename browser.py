@@ -7,6 +7,8 @@ import re
 import httpx
 from bs4 import BeautifulSoup
 
+from page_guard import challenge_reason, is_challenge_page
+
 try:
     import trafilatura
 except ImportError:
@@ -57,18 +59,30 @@ def fetch_page_sync(url: str, wait_js: bool = True, timeout_ms: int = 25000) -> 
                     pass
                 title = page.title() or url
                 html = page.content()
+                final_url = page.url or url
                 links = page.eval_on_selector_all(
                     "a[href]",
                     "els => els.slice(0, 30).map(e => ({text: (e.innerText || '').trim(), href: e.href}))"
                 )
                 browser.close()
+                if is_challenge_page(html, url=final_url, title=title):
+                    return {
+                        "url": final_url,
+                        "title": "",
+                        "text": "",
+                        "links": [],
+                        "engine": "playwright",
+                        "blocked": True,
+                        "block_reason": challenge_reason(html, url=final_url, title=title),
+                    }
                 text = _extract_main_text(html, url)
                 return {
-                    "url": url,
+                    "url": final_url,
                     "title": title.strip(),
                     "text": text[:20000],
                     "links": [l for l in links if l.get("href", "").startswith("http")],
                     "engine": "playwright",
+                    "blocked": False,
                 }
         except Exception:
             pass
@@ -78,6 +92,17 @@ def fetch_page_sync(url: str, wait_js: bool = True, timeout_ms: int = 25000) -> 
     r.raise_for_status()
     soup = BeautifulSoup(r.text, "html.parser")
     title = soup.title.string.strip() if soup.title and soup.title.string else url
+    final_url = str(r.url) if getattr(r, "url", None) else url
+    if is_challenge_page(r.text or "", url=final_url, title=title):
+        return {
+            "url": final_url,
+            "title": "",
+            "text": "",
+            "links": [],
+            "engine": "httpx",
+            "blocked": True,
+            "block_reason": challenge_reason(r.text or "", url=final_url, title=title),
+        }
     text = _extract_main_text(r.text, url)
     links = []
     for a in soup.find_all("a", href=True)[:30]:
@@ -85,9 +110,10 @@ def fetch_page_sync(url: str, wait_js: bool = True, timeout_ms: int = 25000) -> 
         if href.startswith("http"):
             links.append({"text": a.get_text(strip=True), "href": href})
     return {
-        "url": url,
+        "url": final_url,
         "title": title,
         "text": text[:20000],
         "links": links,
         "engine": "httpx",
+        "blocked": False,
     }

@@ -1,0 +1,19 @@
+[Unit]
+Description=AYVIA local SearXNG (127.0.0.1:8888)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ayvia
+Group=ayvia
+WorkingDirectory=/home/ayvia/searxng/searxng-src
+Environment=PATH=/home/ayvia/searxng/searx-pyenv/bin:/usr/local/bin:/usr/bin:/bin
+Environment=SEARXNG_SETTINGS_PATH=/home/ayvia/searxng/settings.yml
+ExecStart=/home/ayvia/searxng/searx-pyenv/bin/python -m searx.webapp
+Restart=always
+RestartSec=4
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target

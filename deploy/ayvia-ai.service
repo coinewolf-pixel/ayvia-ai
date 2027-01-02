@@ -1,7 +1,7 @@
 [Unit]
 Description=Ayvia AI server (FastAPI :8187)
-After=network-online.target ollama.service
-Wants=network-online.target
+After=network-online.target ollama.service ayvia-searxng.service
+Wants=network-online.target ayvia-searxng.service
 
 [Service]
 Type=simple

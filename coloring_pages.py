@@ -7,13 +7,23 @@ pores do not become noise.
 """
 from __future__ import annotations
 
-import cv2
-import numpy as np
-
 import photo_ops
+
+CV2_MISSING_RU = "для раскрасок установите opencv-python-headless"
+
+
+def _cv2_np():
+    """Load OpenCV/numpy only inside photo-ops that need them."""
+    try:
+        import cv2
+        import numpy as np
+    except ImportError as exc:
+        raise RuntimeError(CV2_MISSING_RU) from exc
+    return cv2, np
 
 
 def face_trace_smooth(ys, k=6):
+    cv2, np = _cv2_np()
     src = np.asarray(ys, np.float32)
     out = src.copy()
     span = max(1, int(k))
@@ -26,6 +36,7 @@ def face_trace_smooth(ys, k=6):
 
 
 def guided_filter(guide, src, radius, eps):
+    cv2, np = _cv2_np()
     r = max(1, int(radius))
     k = (2 * r + 1, 2 * r + 1)
     mean_i = cv2.boxFilter(guide, cv2.CV_32F, k)
@@ -40,6 +51,7 @@ def guided_filter(guide, src, radius, eps):
 
 
 def remove_small(ink, min_area, min_span=0):
+    cv2, np = _cv2_np()
     n, cc, stats, _ = cv2.connectedComponentsWithStats((ink > 0).astype(np.uint8), 8)
     out = np.zeros_like(ink)
     for i in range(1, n):
@@ -51,6 +63,7 @@ def remove_small(ink, min_area, min_span=0):
 
 
 def drop_compact(ink, max_area, max_span):
+    cv2, np = _cv2_np()
     n, cc, stats, _ = cv2.connectedComponentsWithStats((ink > 0).astype(np.uint8), 8)
     out = ink.copy()
     for i in range(1, n):
@@ -62,6 +75,7 @@ def drop_compact(ink, max_area, max_span):
 
 
 def skeleton(ink):
+    cv2, np = _cv2_np()
     img = (ink > 0).astype(np.uint8)
     skel = np.zeros_like(img)
     element = cv2.getStructuringElement(cv2.MORPH_CROSS, (3, 3))
@@ -78,6 +92,7 @@ def skeleton(ink):
 
 
 def xdog(gray, sigma, k, tau, eps, phi, cut=0.32):
+    cv2, np = _cv2_np()
     g = gray.astype(np.float32) / 255.0
     g1 = cv2.GaussianBlur(g, (0, 0), sigma)
     g2 = cv2.GaussianBlur(g, (0, 0), sigma * k)
@@ -87,6 +102,7 @@ def xdog(gray, sigma, k, tau, eps, phi, cut=0.32):
 
 
 def face_ellipse(shape, faces, grow=0.06):
+    cv2, np = _cv2_np()
     h, w = shape
     m = np.zeros((h, w), np.uint8)
     for face in faces:
@@ -102,6 +118,7 @@ def face_ellipse(shape, faces, grow=0.06):
 
 
 def eye_band(shape, faces):
+    cv2, np = _cv2_np()
     h, w = shape
     m = np.zeros((h, w), np.uint8)
     for face in faces:
@@ -120,6 +137,7 @@ def eye_band(shape, faces):
 
 def prep_gray(bgr, face=False):
     # Face path stays closer to the photo so nose, lids and lips survive.
+    cv2, np = _cv2_np()
     x = cv2.bilateralFilter(bgr, 9, 26 if face else 56, 26 if face else 56)
     try:
         x = cv2.edgePreservingFilter(x, flags=1, sigma_s=22 if face else 54, sigma_r=0.16 if face else 0.38)
@@ -135,6 +153,7 @@ def prep_gray(bgr, face=False):
 
 
 def smooth_face(bgr):
+    cv2, np = _cv2_np()
     x = cv2.bilateralFilter(bgr, 11, 32, 32)
     try:
         x = cv2.edgePreservingFilter(x, flags=1, sigma_s=26, sigma_r=0.18)
@@ -149,6 +168,7 @@ def smooth_face(bgr):
 
 
 def skin_mask(bgr, faces):
+    cv2, np = _cv2_np()
     ycrcb = cv2.cvtColor(bgr, cv2.COLOR_BGR2YCrCb)
     h, w = bgr.shape[:2]
     samples = []
@@ -179,6 +199,7 @@ def skin_mask(bgr, faces):
 
 def draw_smooth_outline(ink, mask, min_area, thickness=2, holes=False):
     """Draw a closed, photo-smoothed contour. No polygon approximation."""
+    cv2, np = _cv2_np()
     if mask is None or not np.any(mask):
         return
     sm = cv2.GaussianBlur((mask > 0).astype(np.float32), (0, 0), 3.4)
@@ -201,6 +222,7 @@ def draw_smooth_outline(ink, mask, min_area, thickness=2, holes=False):
 
 
 def grabcut_with_torso(bgr, faces):
+    cv2, np = _cv2_np()
     cv2.setRNGSeed(0)
     h, w = bgr.shape[:2]
     scale = min(1.0, 480 / float(max(h, w)))
@@ -249,6 +271,7 @@ def grabcut_with_torso(bgr, faces):
 
 
 def _smooth_poly(pts, k=4):
+    cv2, np = _cv2_np()
     if len(pts) < 3:
         return np.array(pts, np.int32)
     arr = np.array(pts, np.float32)
@@ -260,6 +283,7 @@ def _smooth_poly(pts, k=4):
 
 
 def _draw_curve(ink, pts, x0, y0, k=4):
+    cv2, np = _cv2_np()
     if len(pts) < 6:
         return
     poly = _smooth_poly(pts, k)
@@ -270,6 +294,7 @@ def _draw_curve(ink, pts, x0, y0, k=4):
 
 def _iris_ink(bgr, faces):
     """Trace the photographed iris as a closed contour, not a stamp."""
+    cv2, np = _cv2_np()
     h, w = bgr.shape[:2]
     ink = np.zeros((h, w), np.uint8)
     gray = cv2.cvtColor(cv2.bilateralFilter(bgr, 7, 18, 18), cv2.COLOR_BGR2GRAY)
@@ -329,6 +354,7 @@ def _iris_ink(bgr, faces):
 
 def _drop_roi_borders(ink, band):
     """Drop mouth edges that merely retrace the search ellipse."""
+    cv2, np = _cv2_np()
     if ink is None or not ink.any():
         return ink
     border = cv2.morphologyEx(band, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8))
@@ -346,6 +372,7 @@ def _drop_roi_borders(ink, band):
 
 
 def _outline_blobs(mask):
+    cv2, np = _cv2_np()
     out = np.zeros_like(mask)
     n, cc, stats, _ = cv2.connectedComponentsWithStats((mask > 0).astype(np.uint8), 8)
     for i in range(1, n):
@@ -363,6 +390,7 @@ def _outline_blobs(mask):
 
 
 def _drop_lash_ticks(eye, faces):
+    cv2, np = _cv2_np()
     n, cc, stats, _ = cv2.connectedComponentsWithStats((eye > 0).astype(np.uint8), 8)
     out = np.zeros_like(eye)
     min_span = 12
@@ -382,6 +410,7 @@ def _drop_lash_ticks(eye, faces):
 
 def _lid_envelopes(eye_ink, faces):
     """Turn photographed eye edges into smooth upper and lower lid curves."""
+    cv2, np = _cv2_np()
     h, w = eye_ink.shape
     ink = np.zeros((h, w), np.uint8)
     closed = cv2.morphologyEx(eye_ink, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 3)))
@@ -422,6 +451,7 @@ def _lid_envelopes(eye_ink, faces):
 
 def lid_ink(bgr, gray, faces):
     """Photo eyelids from smoothed edges, cleaned into printable lid curves."""
+    cv2, np = _cv2_np()
     h, w = gray.shape
     edges = xdog(gray, 0.78, 1.6, 0.982, -0.010, 16.0, 0.30)
     canny = (cv2.Canny(cv2.GaussianBlur(gray, (0, 0), 0.85), 22, 64) > 0).astype(np.uint8)
@@ -439,6 +469,7 @@ def lid_ink(bgr, gray, faces):
 
 def brow_ink(bgr, faces):
     """Trace each photographed brow as a smoothed closed ridge."""
+    cv2, np = _cv2_np()
     h, w = bgr.shape[:2]
     ink = np.zeros((h, w), np.uint8)
     gray = cv2.cvtColor(cv2.bilateralFilter(bgr, 7, 24, 24), cv2.COLOR_BGR2GRAY)
@@ -485,6 +516,7 @@ def brow_ink(bgr, faces):
 
 
 def nose_ink(gray, faces):
+    cv2, np = _cv2_np()
     h, w = gray.shape
     ink = np.zeros((h, w), np.uint8)
     blur = cv2.GaussianBlur(gray, (0, 0), 1.15)
@@ -530,6 +562,7 @@ def nose_ink(gray, faces):
 
 
 def lip_contour(bgr, gray, faces):
+    cv2, np = _cv2_np()
     h, w = gray.shape
     ink = np.zeros((h, w), np.uint8)
     lab = cv2.cvtColor(cv2.bilateralFilter(bgr, 7, 24, 24), cv2.COLOR_BGR2LAB)
@@ -577,6 +610,7 @@ def lip_contour(bgr, gray, faces):
 
 
 def mouth_ink(bgr, gray, faces):
+    cv2, np = _cv2_np()
     h, w = gray.shape
     ink = lip_contour(bgr, gray, faces)
     fine = (cv2.Canny(cv2.GaussianBlur(gray, (0, 0), 0.8), 16, 50) > 0).astype(np.uint8)
@@ -605,6 +639,7 @@ def mouth_ink(bgr, gray, faces):
 
 def face_planes(gray, faces):
     """Soft facial planes after pores are gone: cheek hollows and nose shadow."""
+    cv2, np = _cv2_np()
     h, w = gray.shape
     edges = xdog(gray, 0.92, 1.6, 0.986, -0.007, 14.0, 0.34)
     canny = (cv2.Canny(cv2.GaussianBlur(gray, (0, 0), 1.15), 34, 90) > 0).astype(np.uint8)
@@ -643,6 +678,7 @@ def face_planes(gray, faces):
 
 def feature_masks(shape, faces):
     """Eyes, brows, nose and mouth boxes. These get a finer edge threshold."""
+    cv2, np = _cv2_np()
     h, w = shape
     eyes = eye_band((h, w), faces)
     brows = np.zeros((h, w), np.uint8)
@@ -678,6 +714,7 @@ def feature_masks(shape, faces):
 
 def outline_thick(ink, max_radius=2.6):
     """Turn filled blobs into outlines. Compact pupils stay filled."""
+    cv2, np = _cv2_np()
     src = (ink > 0).astype(np.uint8)
     n, cc, stats, _ = cv2.connectedComponentsWithStats(src, 8)
     out = np.zeros_like(src)
@@ -696,6 +733,7 @@ def outline_thick(ink, max_radius=2.6):
 
 def face_gray(bgr):
     """Edge-preserving face gray. Pores and highlights drop; lids and lips stay."""
+    cv2, np = _cv2_np()
     x = cv2.bilateralFilter(bgr, 11, 40, 40)
     try:
         x = cv2.edgePreservingFilter(x, flags=1, sigma_s=28, sigma_r=0.22)
@@ -709,6 +747,7 @@ def face_gray(bgr):
 
 
 def keep_long(ink, min_span):
+    cv2, np = _cv2_np()
     n, cc, stats, _ = cv2.connectedComponentsWithStats((ink > 0).astype(np.uint8), 8)
     out = np.zeros_like(ink)
     for i in range(1, n):
@@ -719,6 +758,7 @@ def keep_long(ink, min_span):
 
 
 def smooth_lines(ink, sigma=0.8):
+    cv2, np = _cv2_np()
     if ink is None or not ink.any():
         return ink
     thick = cv2.dilate(ink, np.ones((3, 3), np.uint8))
@@ -727,6 +767,7 @@ def smooth_lines(ink, sigma=0.8):
 
 
 def drop_short_ticks(ink, faces, min_frac=0.08):
+    cv2, np = _cv2_np()
     n, cc, stats, _ = cv2.connectedComponentsWithStats((ink > 0).astype(np.uint8), 8)
     out = np.zeros_like(ink)
     min_span = 8
@@ -743,6 +784,7 @@ def drop_short_ticks(ink, faces, min_frac=0.08):
 
 
 def face_edges(bgr, faces):
+    cv2, np = _cv2_np()
     h, w = bgr.shape[:2]
     gray = face_gray(bgr)
     fw = 80
@@ -773,6 +815,7 @@ def face_edges(bgr, faces):
 
 
 def pupil_ink(gray, faces):
+    cv2, np = _cv2_np()
     h, w = gray.shape
     ink = np.zeros((h, w), np.uint8)
     blur = cv2.GaussianBlur(gray, (0, 0), 0.9)
@@ -814,6 +857,7 @@ def pupil_ink(gray, faces):
 
 
 def region_photo_edges(soft, band, min_span):
+    cv2, np = _cv2_np()
     local = soft.copy()
     local[band == 0] = 0
     local = _drop_roi_borders(local, band)
@@ -825,6 +869,7 @@ def region_photo_edges(soft, band, min_span):
 
 
 def nose_ink(blur, soft, faces):
+    cv2, np = _cv2_np()
     h, w = blur.shape
     ink = np.zeros((h, w), np.uint8)
     for face in faces:
@@ -871,6 +916,7 @@ def nose_ink(blur, soft, faces):
 
 
 def mouth_ink(blur, soft, faces):
+    cv2, np = _cv2_np()
     h, w = blur.shape
     ink = np.zeros((h, w), np.uint8)
     for face in faces:
@@ -927,6 +973,7 @@ def face_ink(bgr, faces):
 
 def photo_hairline(bgr, gray, face):
     """Walk up from the forehead to the photographed hair edge."""
+    cv2, np = _cv2_np()
     h, w = gray.shape
     le, re = face["lms"][0], face["lms"][1]
     eye_y = int(min(float(le[1]), float(re[1])))
@@ -993,6 +1040,7 @@ def photo_hairline(bgr, gray, face):
 
 def hair_mask(bgr, gray, faces, person=None):
     """Photo hair mass grown from the crown, including ponytails and curls."""
+    cv2, np = _cv2_np()
     h, w = gray.shape
     hair = np.zeros((h, w), np.uint8)
     blur = cv2.GaussianBlur(gray, (0, 0), 2.2)
@@ -1161,6 +1209,7 @@ def hair_mask(bgr, gray, faces, person=None):
 
 
 def hair_ink(bgr, gray, faces, person):
+    cv2, np = _cv2_np()
     h, w = gray.shape
     ink = np.zeros((h, w), np.uint8)
     hair = hair_mask(bgr, gray, faces, person)
@@ -1215,6 +1264,7 @@ def hair_ink(bgr, gray, faces, person):
 
 
 def beard_ink(gray, faces):
+    cv2, np = _cv2_np()
     h, w = gray.shape
     ink = np.zeros((h, w), np.uint8)
     blur = cv2.GaussianBlur(gray, (0, 0), 2.8)
@@ -1298,6 +1348,7 @@ def beard_ink(gray, faces):
 
 
 def clothing_ink(bgr, person, faces):
+    cv2, np = _cv2_np()
     h, w = bgr.shape[:2]
     if person is None:
         return np.zeros((h, w), np.uint8)
@@ -1481,6 +1532,7 @@ def clothing_ink(bgr, person, faces):
 
 def closeup_person(bgr, faces):
     """Close-up heads fill the frame. Keep the whole photographed face and hair."""
+    cv2, np = _cv2_np()
     h, w = bgr.shape[:2]
     skin = skin_mask(bgr, faces)
     gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
@@ -1545,6 +1597,7 @@ def closeup_person(bgr, faces):
 
 def repair_person(bgr, faces, person):
     """Keep the torso GrabCut already found. Close-up cleanup must not eat clothing."""
+    cv2, np = _cv2_np()
     h, w = bgr.shape[:2]
     face = max(faces, key=lambda f: (f["box"][2] - f["box"][0]) * (f["box"][3] - f["box"][1]))
     x0, y0, x1, y1 = face["box"]
@@ -1636,6 +1689,7 @@ def repair_person(bgr, faces, person):
 
 def _drop_mask_leaks(bgr, mask, faces, skin):
     """Remove background blobs that GrabCut or close-up growing kept."""
+    cv2, np = _cv2_np()
     h, w = mask.shape
     out = (mask > 0).astype(np.uint8)
     gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
@@ -1686,6 +1740,7 @@ def _drop_mask_leaks(bgr, mask, faces, skin):
 
 
 def grow_person(bgr, person, faces):
+    cv2, np = _cv2_np()
     if person is None:
         return None
     h, w = person.shape
@@ -1822,6 +1877,7 @@ def grow_person(bgr, person, faces):
 
 
 def person_mask(bgr, faces):
+    cv2, np = _cv2_np()
     skin = skin_mask(bgr, faces)
     h, w = bgr.shape[:2]
     face = max(faces, key=lambda f: (f["box"][2] - f["box"][0]) * (f["box"][3] - f["box"][1]))
@@ -1874,6 +1930,7 @@ def person_mask(bgr, faces):
 
 
 def silhouette_ink(person):
+    cv2, np = _cv2_np()
     h, w = person.shape
     ink = np.zeros((h, w), np.uint8)
     mask = photo_ops._smooth_mask(person, 2.6)
@@ -1917,6 +1974,7 @@ def silhouette_ink(person):
 
 def person_lineart(bgr: np.ndarray, faces: list[dict], detail: str = "normal") -> tuple[np.ndarray, np.ndarray | None]:
     """Return (ink mask, person mask) for a photo that contains faces."""
+    cv2, np = _cv2_np()
     cv2.setRNGSeed(0)
     h, w = bgr.shape[:2]
     person = repair_person(bgr, faces, person_mask(bgr, faces))

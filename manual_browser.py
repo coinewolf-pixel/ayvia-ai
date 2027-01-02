@@ -82,7 +82,7 @@ def _stub_session(user_id: str) -> dict:
         sess = _stub_sessions.get(user_id)
         if sess is None:
             sess = {
-                "url": "https://www.google.com",
+                "url": "about:blank",
                 "typed": "",
                 "clicks": [],
                 "last_used": time.time(),
@@ -152,7 +152,7 @@ def _ensure_page(browser, pages: dict, user_id: str):
     context = browser.new_context(viewport={"width": VIEW_W, "height": VIEW_H}, locale="ru-RU")
     page = context.new_page()
     try:
-        page.goto("https://www.google.com", wait_until="domcontentloaded", timeout=25000)
+        page.goto("about:blank", wait_until="domcontentloaded", timeout=10000)
     except Exception:
         pass
     pages[user_id] = {"context": context, "page": page, "last_used": time.time()}
@@ -182,10 +182,46 @@ def _reap_pages(pages: dict) -> None:
             _close_slot(pages, uid)
 
 
+def _page_blocked(page) -> bool:
+    try:
+        from page_guard import is_challenge_page
+        title = ""
+        html = ""
+        text = ""
+        try:
+            title = page.title() or ""
+        except Exception:
+            title = ""
+        try:
+            html = page.content() or ""
+        except Exception:
+            html = ""
+        try:
+            text = page.evaluate("document.body ? document.body.innerText : ''") or ""
+        except Exception:
+            text = ""
+        return is_challenge_page(html or text, url=page.url or "", title=title)
+    except Exception:
+        return False
+
+
 def _apply(page, cmd: dict) -> None:
     op = cmd.get("op")
     if op == "open":
         page.goto(cmd["url"], wait_until="domcontentloaded", timeout=25000)
+        if _page_blocked(page):
+            try:
+                from websearch import mark_source_blocked
+                import urllib.parse
+                host = urllib.parse.urlparse(page.url or cmd["url"]).hostname or "page"
+                mark_source_blocked(host)
+            except Exception:
+                pass
+            try:
+                page.goto("about:blank", wait_until="domcontentloaded", timeout=8000)
+            except Exception:
+                pass
+            raise RuntimeError("страница закрыта защитой от ботов")
     elif op == "click":
         page.mouse.click(cmd["x"], cmd["y"])
     elif op == "click_id":
@@ -264,8 +300,18 @@ def _worker_loop() -> None:
                         wait = 2500 if op == "open" else (1500 if op in ("click", "click_id", "type", "type_id") else 800)
                         page.wait_for_timeout(wait)
                         pages[user_id]["last_used"] = time.time()
-                        _snap(user_id, page)
-                        cmd["result"]["ok"] = True
+                        if _page_blocked(page):
+                            try:
+                                page.goto("about:blank", wait_until="domcontentloaded", timeout=8000)
+                            except Exception:
+                                pass
+                            _snap(user_id, page)
+                            cmd["result"]["ok"] = False
+                            cmd["result"]["error"] = "страница закрыта защитой от ботов"
+                            cmd["result"]["blocked"] = True
+                        else:
+                            _snap(user_id, page)
+                            cmd["result"]["ok"] = True
                     _reap_pages(pages)
                 except Exception as e:
                     cmd["result"]["ok"] = False
@@ -349,12 +395,23 @@ class ScrollIn(BaseModel):
 
 @router.post("/manual/open")
 def manual_open(body: OpenIn, user: dict = Depends(current_user)):
+    urls: list[str] = []
     try:
-        from live_browser import _resolve_target
-        url = _resolve_target(body.url)[0]
+        from live_browser import resolve_browse_urls
+        urls, _extra = resolve_browse_urls(body.url)
+        url = urls[0] if urls else ""
     except Exception:
         url = body.url if body.url.startswith("http") else "https://" + body.url
-    return do_for_user(_uid(user), "open", url=url)
+        urls = [url] if url else []
+    if not url:
+        return {"ok": False, "error": "не удалось найти страницу для открытия"}
+    last = {"ok": False, "error": "не удалось открыть страницу"}
+    candidates = urls if urls else [url]
+    for cand in candidates:
+        last = do_for_user(_uid(user), "open", url=cand)
+        if last.get("ok") and not last.get("blocked"):
+            return last
+    return last
 
 
 @router.post("/manual/click")
